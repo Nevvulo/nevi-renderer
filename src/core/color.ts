@@ -35,6 +35,7 @@ export function parseColor(input: unknown): Rgba | null {
   if (named) return parseColor(named);
   // Discord colour integers often arrive as strings from JSON or a database ("16711680").
   if (INT.test(text)) return parseColor(Number(text));
+  if (/^0x[0-9a-f]{1,6}$/.test(text)) return parseColor(parseInt(text.slice(2), 16));
 
   const hex = HEX.exec(text);
   if (hex) {

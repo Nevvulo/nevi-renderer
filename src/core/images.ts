@@ -180,13 +180,13 @@ export class ImageStore {
       }
       const frames =
         animated && pages > 1
-          ? Math.min(
+          ? Math.max(1, Math.min(
               pages,
               playable,
               this.options.maxFrames,
               Math.floor(ANIMATION_PIXEL_BUDGET / perFrame),
               Math.max(2, Math.floor(OUTPUT_PIXEL_BUDGET / (w * h))),
-            )
+            ))
           : 1;
       const isAnimated = frames > 1;
       const pipeline = sharp(bytes, {

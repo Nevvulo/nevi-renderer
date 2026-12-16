@@ -49,7 +49,7 @@ const segmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
 
 function rankOf(input: unknown, warn: Warn): number | null {
   if (input === undefined || input === null) return null;
-  const rank = finite(input, 0, -Infinity, 1e9, "rank", warn);
+  const rank = finite(input, 0, -1e9, 1e9, "rank", warn);
   return rank >= 1 ? Math.trunc(rank) : null;
 }
 

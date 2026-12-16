@@ -3,6 +3,7 @@ import { Renderer as Takumi } from "@takumi-rs/core";
 import { fromJsx } from "@takumi-rs/helpers/jsx";
 import { createElement } from "react";
 import type { CardContext, CardDefinition, CardImage } from "./card";
+import { parseColor, toHex } from "./color";
 import { EmojiStore, findEmoji, isEmoji, TWEMOJI_BASE } from "./emoji";
 import { FontSet, type CustomFont } from "./fonts";
 import { ImageStore, type ResolvedImage } from "./images";
@@ -24,7 +25,7 @@ export interface RendererOptions {
   concurrency?: number;
   /** Renders allowed to wait beyond `concurrency` (counted from the moment `render` is called, downloads included); past that `render` rejects at once with `QueueFullError`. @default 256 */
   maxQueue?: number;
-  /** Deadline for one render, downloads included. @default 15000 */
+  /** Deadline for one render, downloads included. 0 or Infinity means none. @default 15000 */
   timeoutMs?: number;
   /** Network policy for images in card data (avatars, backgrounds, crops). */
   images?: Partial<Pick<FetchPolicy, "timeoutMs" | "maxBytes" | "maxRedirects" | "allowPrivateNetwork" | "allowedHosts" | "fetch" | "resolve">> & {
@@ -156,7 +157,7 @@ export class NeviRenderer {
       format: pick(options.format, STATIC_FORMATS, "png"),
       quality: Math.round(num(options.quality, 90, 1, 100)),
       timeoutMs: ms(options.timeoutMs, 15_000),
-      matte: typeof options.matte === "string" ? options.matte : "#313338",
+      matte: toHex({ ...(parseColor(options.matte) ?? { r: 0x31, g: 0x33, b: 0x38 }), a: 1 }),
       animation: {
         format: pick(options.animation?.format, ANIMATED_FORMATS, "webp"),
         fps: Math.round(num(options.animation?.fps, 15, 1, 50)),
@@ -164,7 +165,7 @@ export class NeviRenderer {
         maxBytes: Math.floor(num(options.animation?.maxBytes, 8 * 1024 * 1024, 1024, 1024 * 1024 * 1024)),
       },
     };
-    this.takumi = new Takumi({ cache: { maxBytes: options.rendererCacheBytes ?? 128 * 1024 * 1024 } });
+    this.takumi = new Takumi({ cache: { maxBytes: Math.floor(num(options.rendererCacheBytes, 128 * 1024 * 1024, 0, Number.MAX_SAFE_INTEGER)) } });
     this.limiter = new Limiter(
       Math.floor(num(options.concurrency, availableParallelism(), 1, 1024)),
       Math.floor(num(options.maxQueue, 256, 0, 1_000_000)),
@@ -410,7 +411,17 @@ export class NeviRenderer {
     const height = Math.round(resolveSize(card.height, model));
     const { node } = await fromJsx(card.render(model, { animated: false, image: () => null }), { defaultStyles: false });
     dropUndrawable(node, {}, this.fonts);
-    return this.takumi.renderSvg(node, { width, height, fonts: this.fonts.entries as never, images: { sources: [], allowUrl: () => false, throwOnError: false } } as never);
+    const signal = AbortSignal.timeout(this.options.timeoutMs);
+    try {
+      const prepared = await untilAborted(
+        this.takumi.prepare(node, { width, height, fonts: this.fonts.entriesFor(signal), images: { sources: [], allowUrl: () => false, throwOnError: false }, signal } as never),
+        signal,
+      );
+      return await untilAborted(this.takumi.renderSvg(prepared as never, { signal } as never), signal);
+    } catch (error) {
+      if (signal.aborted) throw new RenderTimeoutError(this.options.timeoutMs, error);
+      throw error;
+    }
   }
 }
 
@@ -495,8 +506,10 @@ function num(value: unknown, fallback: number, lo: number, hi: number): number {
 /** Longest delay timers accept; `Infinity` means "no timeout" and maps here. */
 const MAX_MS = 2_147_483_647;
 
+/** A timeout: Infinity, 0 or less mean "none" (the longest timer); NaN and non-numbers mean `fallback`. */
 function ms(value: unknown, fallback: number): number {
-  return value === Infinity ? MAX_MS : Math.round(num(value, fallback, 1, MAX_MS));
+  if (value === Infinity || (typeof value === "number" && value <= 0)) return MAX_MS;
+  return Math.round(num(value, fallback, 1, MAX_MS));
 }
 
 function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
