@@ -1,5 +1,9 @@
 import { lookup } from "node:dns/promises";
+import { Agent as HttpAgent, request as httpRequest } from "node:http";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
+import { Readable } from "node:stream";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
 /**
  * How the renderer may reach the network. Every download the library makes (avatars,
@@ -22,7 +26,11 @@ export interface FetchPolicy {
    * written as `*.example.com`. Unset allows any public host.
    */
   allowedHosts?: readonly string[];
-  /** The fetch implementation. Defaults to `globalThis.fetch`. */
+  /**
+   * A custom fetch, e.g. to go through a proxy or for tests. By default the library uses its own
+   * node:http(s) transport, which checks DNS answers at connect time. A custom fetch is checked
+   * before each request only, so it relies on your fetch (or proxy) to block DNS rebinding.
+   */
   fetch?: typeof fetch;
   /** Resolves a hostname to addresses, for the private-network check. Defaults to DNS. */
   resolve?: (hostname: string) => Promise<string[]>;
@@ -61,12 +69,15 @@ const defaultResolve = async (hostname: string): Promise<string[]> => {
 export async function safeFetch(url: string, policy: FetchPolicy, signal?: AbortSignal): Promise<FetchedBytes> {
   const timeout = AbortSignal.timeout(policy.timeoutMs);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  const doFetch = policy.fetch ?? globalThis.fetch;
+  // The built-in transport checks DNS answers at connect time; a custom fetch can only be
+  // checked before the request, which leaves a DNS-rebinding window.
+  const doFetch = policy.fetch ?? pinnedFetch(policy);
+  const pinned = !policy.fetch;
 
   let current = url;
   try {
     for (let hop = 0; ; hop++) {
-      const target = await checkUrl(current, policy);
+      const target = await checkUrl(current, policy, pinned);
       const res = await doFetch(target.href, {
         redirect: "manual",
         signal: combined,
@@ -123,7 +134,7 @@ async function readLimited(res: Response, maxBytes: number): Promise<Uint8Array>
   return out;
 }
 
-async function checkUrl(raw: string, policy: FetchPolicy): Promise<URL> {
+async function checkUrl(raw: string, policy: FetchPolicy, pinned: boolean): Promise<URL> {
   let url: URL;
   try {
     url = new URL(raw);
@@ -140,8 +151,14 @@ async function checkUrl(raw: string, policy: FetchPolicy): Promise<URL> {
     throw new FetchError(`Host ${host} is not in allowedHosts`, "blocked");
   }
   if (policy.allowPrivateNetwork) return url;
+  if (isIP(host)) {
+    if (!isPublicAddress(host)) throw new FetchError(`${host} is not a public address`, "blocked");
+    return url;
+  }
+  // The pinned transport resolves and checks while connecting.
+  if (pinned) return url;
 
-  const addresses = isIP(host) ? [host] : await (policy.resolve ?? defaultResolve)(host).catch(() => {
+  const addresses = await (policy.resolve ?? defaultResolve)(host).catch(() => {
     throw new FetchError(`Could not resolve ${host}`, "network");
   });
   if (addresses.length === 0) throw new FetchError(`Could not resolve ${host}`, "network");
@@ -149,6 +166,91 @@ async function checkUrl(raw: string, policy: FetchPolicy): Promise<URL> {
     if (!isPublicAddress(address)) throw new FetchError(`${host} resolves to a non-public address`, "blocked");
   }
   return url;
+}
+
+const transports = new WeakMap<FetchPolicy, typeof fetch>();
+
+/**
+ * A minimal GET-only fetch over node:http(s) whose DNS lookup rejects non-public answers, so the
+ * socket connects to exactly the address that was checked. Works the same in Node and Bun.
+ */
+function pinnedFetch(policy: FetchPolicy): typeof fetch {
+  const cached = transports.get(policy);
+  if (cached) return cached;
+  const resolveHost = policy.resolve ?? defaultResolve;
+  // Keep-alive per policy: avatars and emoji come from a handful of CDN hosts, so reusing
+  // connections saves a TLS handshake per download. Per policy, so a socket opened under a
+  // looser policy is never reused by a stricter one.
+  const agentOptions = { keepAlive: true, maxSockets: 32, maxFreeSockets: 8, timeout: 30_000 };
+  const httpAgent = new HttpAgent(agentOptions);
+  const httpsAgent = new HttpsAgent(agentOptions);
+
+  const check = async (hostname: string): Promise<{ address: string; family: 4 | 6 }[]> => {
+    const addresses = await resolveHost(hostname).catch(() => {
+      throw new FetchError(`Could not resolve ${hostname}`, "network");
+    });
+    if (addresses.length === 0) throw new FetchError(`Could not resolve ${hostname}`, "network");
+    if (!policy.allowPrivateNetwork && addresses.some((address) => !isPublicAddress(address))) {
+      throw new FetchError(`${hostname} resolves to a non-public address`, "blocked");
+    }
+    return addresses.map((address) => ({ address, family: isIP(address) === 6 ? 6 : 4 }));
+  };
+  const lookup = (hostname: string, options: unknown, callback: (...args: unknown[]) => void): void => {
+    const all = typeof options === "object" && options !== null && (options as { all?: boolean }).all === true;
+    check(hostname)
+      .then((entries) => (all ? callback(null, entries) : callback(null, entries[0]!.address, entries[0]!.family)))
+      .catch((error: unknown) => callback(error));
+  };
+
+  const transport = ((input: string | URL | Request, init?: RequestInit): Promise<Response> =>
+    new Promise<Response>((resolve, reject) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      const signal = init?.signal ?? undefined;
+      if (signal?.aborted) return reject(signal.reason);
+      const headers: Record<string, string> = { "accept-encoding": "gzip, deflate, br", "user-agent": "nevi-renderer" };
+      new Headers(init?.headers).forEach((value, key) => (headers[key] = value));
+      const https = url.protocol === "https:";
+      const send = https ? httpsRequest : httpRequest;
+      const agent = https ? httpsAgent : httpAgent;
+      const req = send(url, { method: "GET", headers, agent, lookup: lookup as never }, (res) => {
+        const status = res.statusCode ?? 0;
+        const out = new Headers();
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (value === undefined) continue;
+          for (const item of Array.isArray(value) ? value : [value]) out.append(key, item);
+        }
+        const encoding = (res.headers["content-encoding"] ?? "").toLowerCase();
+        const decoder =
+          encoding === "gzip" || encoding === "x-gzip" ? createGunzip()
+          : encoding === "deflate" ? createInflate()
+          : encoding === "br" ? createBrotliDecompress()
+          : undefined;
+        if (decoder) {
+          // Decoded size is checked by the caller while streaming (zip bombs included).
+          out.delete("content-length");
+          res.on("error", (error) => decoder.destroy(error));
+        }
+        const stream: Readable = decoder ? res.pipe(decoder) : res;
+        try {
+          const empty = status === 204 || status === 304 || (status >= 300 && status < 400);
+          if (empty) stream.resume();
+          resolve(new Response(empty ? null : (Readable.toWeb(stream) as ReadableStream<Uint8Array>), { status, headers: out }));
+        } catch {
+          stream.destroy();
+          reject(new FetchError(`Unexpected HTTP status ${status} for ${url.href}`, "http_status", status));
+        }
+      });
+      const onAbort = (): void => {
+        req.destroy(signal?.reason instanceof Error ? signal.reason : new Error("aborted"));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      req.on("close", () => signal?.removeEventListener("abort", onAbort));
+      req.on("error", reject);
+      req.end();
+    })) as typeof fetch;
+
+  transports.set(policy, transport);
+  return transport;
 }
 
 export function hostMatches(host: string, pattern: string): boolean {

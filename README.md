@@ -6,7 +6,8 @@ to PNG, WebP, JPEG, or animated WebP/GIF when the avatar moves.
 - **Fast.** Layout and rasterising run in native code off the JS thread. A warm card takes about
   25-40 ms, and one process sustains about 100 cards/s on 4 cores without stalling the event loop.
 - **Safe with user input.** Every field is validated. Image URLs go through an SSRF guard (DNS
-  checked, redirects re-checked, private networks blocked), downloads have timeouts and size caps,
+  checked at connect time so rebinding can't slip through, every redirect re-checked, private
+  networks blocked), downloads have timeouts and size caps,
   and images are decoded with pixel limits. Bad data becomes a `warnings` entry, never a crash.
 - **Every script.** Latin, Cyrillic and Greek are embedded (Geist). Other scripts (CJK, Arabic,
   Hebrew, Indic, Thai, ...) load matching Noto fonts on first use. Emoji are Twemoji 17.
