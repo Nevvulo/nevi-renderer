@@ -85,7 +85,8 @@ Fluxer, and it is far smaller and cheaper than GIF. GIF is opt-in and palette-li
 band, colours shift). APNG is not animated by Discord.
 
 With `animated: true`, the avatar animates. A GIF background animates only when it opts in with
-`background.animated: true`, since full-card animations are big. An animation over
+`background.animated: true`, since full-card animations are big: an animated background costs
+roughly 3 to 12 CPU-seconds per render (fps x duration full frames), so rate-limit it per user. An animation over
 `animation.maxBytes` (8 MiB by default, under Discord's 10 MiB limit for servers without boosts)
 comes back as a still PNG with a warning, so an upload never fails. Animated output and JPEG put
 the rounded corners on a `matte` colour (Discord's dark theme by default), because those formats

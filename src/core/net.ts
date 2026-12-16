@@ -71,16 +71,35 @@ const defaultResolve = async (hostname: string): Promise<string[]> => {
  * domain whose nameserver never answers would hold threads the renderer needs.
  */
 const resolver = new Resolver({ timeout: 1500, tries: 2 });
+/** DNS answered that the name has no addresses (as opposed to not answering at all). */
+class DnsMiss extends FetchError {}
+
 const publicResolve = async (hostname: string): Promise<string[]> => {
   const [v4, v6] = await Promise.allSettled([resolver.resolve4(hostname), resolver.resolve6(hostname)]);
   const addresses = [...(v4.status === "fulfilled" ? v4.value : []), ...(v6.status === "fulfilled" ? v6.value : [])];
-  if (addresses.length === 0) throw new FetchError(`Could not resolve ${hostname}`, "network");
-  return addresses;
+  if (addresses.length > 0) return addresses;
+  const codes = [v4, v6].map((r) => (r.status === "rejected" ? String((r.reason as { code?: unknown })?.code ?? "") : "ENODATA"));
+  const missing = codes.every((code) => code === "ENOTFOUND" || code === "ENODATA");
+  throw new (missing ? DnsMiss : FetchError)(`Could not resolve ${hostname}`, "network");
 };
 
-/** The resolver a policy uses: its own, c-ares for public hosts, or the system's (with /etc/hosts) for private ones. */
+/**
+ * For private networks, names may live only in /etc/hosts or similar, which needs the system
+ * resolver. Use it only for names DNS says do not exist, so a nameserver that never answers
+ * still cannot hold the worker threads.
+ */
+const privateResolve = async (hostname: string): Promise<string[]> => {
+  try {
+    return await publicResolve(hostname);
+  } catch (error) {
+    if (error instanceof DnsMiss) return defaultResolve(hostname);
+    throw error;
+  }
+};
+
+/** The resolver a policy uses: its own, or c-ares (with a system fallback for private networks). */
 function resolverFor(policy: FetchPolicy): (hostname: string) => Promise<string[]> {
-  return policy.resolve ?? (policy.allowPrivateNetwork ? defaultResolve : publicResolve);
+  return policy.resolve ?? (policy.allowPrivateNetwork ? privateResolve : publicResolve);
 }
 
 /** Fetches `url` as bytes under `policy`. Throws a `FetchError` on any failure. */
