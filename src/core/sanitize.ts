@@ -4,6 +4,8 @@
  * finite and clamped, strings are bounded by grapheme and stripped of controls, arrays are capped.
  * Each helper reports what it changed through `warn`, so callers can see bad upstream data.
  */
+import { GEIST_COVERAGE } from "../fonts/fallback-manifest";
+
 export type Warn = (message: string) => void;
 
 const segmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
@@ -15,6 +17,46 @@ const STRIP = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\
 const COMBINING = /\p{M}/u;
 /** Most combining marks kept per grapheme: enough for any real script, not for Zalgo text. */
 const MAX_MARKS = 4;
+
+// Script-neutral combining blocks: diacriticals, extended, supplement, marks for symbols, half
+// marks. NFC has already folded every pair with a precomposed letter, so what is left is mostly
+// decoration. The renderer cannot fall back for a cluster whose base and mark come from different
+// fonts, and one such cluster drops fallback for the rest of the text run, so these marks are kept
+// only when Geist draws both the base and the mark. The keycap (U+20E3) is emoji and always kept.
+const GENERIC_MARKS: readonly [number, number][] = [
+  [0x300, 0x36f],
+  [0x1ab0, 0x1aff],
+  [0x1dc0, 0x1dff],
+  [0x20d0, 0x20ff],
+  [0xfe20, 0xfe2f],
+];
+const KEYCAP = 0x20e3;
+const HAS_GENERIC_MARK = new RegExp(
+  `[${GENERIC_MARKS.map(([a, b]) => `${String.fromCodePoint(a)}-${String.fromCodePoint(b)}`).join("")}]`,
+  "u",
+);
+const GEIST = GEIST_COVERAGE.split(",").map((part) => {
+  const [a, b] = part.split("-");
+  const start = parseInt(a!, 16);
+  return [start, b ? parseInt(b, 16) : start] as const;
+});
+
+function geistHas(cp: number): boolean {
+  let lo = 0;
+  let hi = GEIST.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const [a, b] = GEIST[mid]!;
+    if (cp < a) hi = mid - 1;
+    else if (cp > b) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+function isGenericMark(cp: number): boolean {
+  return cp !== KEYCAP && GENERIC_MARKS.some(([a, b]) => cp >= a && cp <= b);
+}
 
 export function finite(input: unknown, fallback: number, min = -Infinity, max = Infinity, field = "number", warn?: Warn): number {
   const value = typeof input === "string" && input.trim() !== "" ? Number(input) : input;
@@ -45,6 +87,7 @@ export function text(input: unknown, maxGraphemes: number, fallback = "", field 
   // Bound work before segmenting: no card shows more than a few hundred characters.
   const bounded = raw.length > maxGraphemes * 16 ? raw.slice(0, maxGraphemes * 16) : raw;
   const cleaned = bounded.normalize("NFC").replace(STRIP, "").replace(/\s+/g, " ").trim();
+  const generic = HAS_GENERIC_MARK.test(cleaned);
   const out: string[] = [];
   let truncated = false;
   for (const { segment } of segmenter.segment(cleaned)) {
@@ -52,7 +95,8 @@ export function text(input: unknown, maxGraphemes: number, fallback = "", field 
       truncated = true;
       break;
     }
-    out.push(limitMarks(segment));
+    const kept = limitMarks(segment, generic);
+    if (kept) out.push(kept);
   }
   if (truncated) {
     warn?.(`${field}: truncated to ${maxGraphemes} characters`);
@@ -62,14 +106,16 @@ export function text(input: unknown, maxGraphemes: number, fallback = "", field 
   return result || fallback;
 }
 
-function limitMarks(grapheme: string): string {
-  if (grapheme.length <= 3) return grapheme;
+function limitMarks(grapheme: string, generic: boolean): string {
+  if (!generic && grapheme.length <= 3) return grapheme;
+  let base = -1;
   let marks = 0;
   let out = "";
   for (const ch of grapheme) {
-    if (COMBINING.test(ch)) {
-      if (++marks > MAX_MARKS) continue;
-    }
+    const cp = ch.codePointAt(0)!;
+    if (generic && isGenericMark(cp) && (base === -1 || !geistHas(base) || !geistHas(cp))) continue;
+    if (base === -1) base = cp;
+    else if (COMBINING.test(ch) && ++marks > MAX_MARKS) continue;
     out += ch;
   }
   return out;

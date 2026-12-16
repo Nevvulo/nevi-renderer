@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { FALLBACK_FAMILIES } from "../fonts/fallback-manifest";
+import { FALLBACK_FACES } from "../fonts/fallback-manifest";
 import { GEIST_FACES } from "../fonts/geist-data";
+import { Lru } from "./lru";
 import { safeFetch, type FetchPolicy } from "./net";
 
 /** A font as the renderer's `fonts` option takes it: eager bytes or a lazy loader. */
@@ -38,7 +40,7 @@ export interface FontSetOptions {
 
 export const PRIMARY_FAMILY = "Geist";
 
-function decodeRanges(text: string): [number, number][] {
+export function decodeRanges(text: string): [number, number][] {
   return text.split(",").map((part) => {
     const dash = part.indexOf("-");
     const start = parseInt(dash === -1 ? part : part.slice(0, dash), 16);
@@ -48,14 +50,22 @@ function decodeRanges(text: string): [number, number][] {
 }
 
 /**
- * The fonts every render lists. Geist is embedded, so Latin text needs no network at all. Each
- * Noto fallback carries only the codepoints no earlier font covers, so the renderer downloads one
- * (once per process, or never with `cacheDir`) only when a card contains that script.
+ * The fonts every render lists, in fallback order. Geist is embedded, so Latin text needs no
+ * network at all. Each Noto fallback carries only the codepoints no earlier font covers, so the
+ * renderer downloads one (once per process, or never again with `cacheDir`) only when a card's
+ * text contains that script: a Japanese name pulls in Noto Sans JP and nothing else.
  */
 export class FontSet {
   readonly entries: readonly FontEntry[];
   private readonly failedUntil = new Map<string, number>();
   private readonly pending = new Map<string, Promise<Uint8Array>>();
+  /** Recently downloaded files, so faces sharing a file (400 and 700 aliases) fetch it once. */
+  private readonly recent = new Lru<Uint8Array>({
+    maxEntries: 32,
+    maxBytes: 48 * 1024 * 1024,
+    ttlMs: 10 * 60 * 1000,
+    sizeOf: (b) => b.byteLength,
+  });
 
   constructor(private readonly options: FontSetOptions) {
     const entries: FontEntry[] = GEIST_FACES.map((face) => ({
@@ -78,57 +88,54 @@ export class FontSet {
     });
 
     if (options.fallbacks) {
-      for (const family of FALLBACK_FAMILIES) {
-        for (const weight of family.weights) {
-          for (const face of family.faces) {
-            const url = `https://cdn.jsdelivr.net/fontsource/fonts/${family.id}@${family.version}/${face.subset}-${weight}-normal.ttf`;
-            const key = `${family.id}@${family.version}-${face.subset}-${weight}`;
-            entries.push({
-              name: family.family,
-              key,
-              weight,
-              style: "normal",
-              unicodeRange: decodeRanges(face.ranges),
-              optional: true,
-              data: () => this.loadFallback(key, url),
-            });
-          }
-        }
+      for (const face of FALLBACK_FACES) {
+        entries.push({
+          name: face.family,
+          key: face.key,
+          weight: face.weight,
+          style: "normal",
+          unicodeRange: decodeRanges(face.ranges),
+          optional: true,
+          data: () => this.loadFallback(face.url),
+        });
       }
     }
     this.entries = entries;
   }
 
-  private loadFallback(key: string, url: string): Promise<Uint8Array> {
-    const until = this.failedUntil.get(key);
+  private loadFallback(url: string): Promise<Uint8Array> {
+    const until = this.failedUntil.get(url);
     if (until !== undefined && until > Date.now()) {
-      return Promise.reject(new Error(`Fallback font ${key} unavailable (recent failure)`));
+      return Promise.reject(new Error(`Fallback font ${url} unavailable (recent failure)`));
     }
-    const existing = this.pending.get(key);
+    const recent = this.recent.get(url);
+    if (recent) return Promise.resolve(recent);
+    const existing = this.pending.get(url);
     if (existing) return existing;
-    const promise = this.download(key, url)
+    const promise = this.download(url)
       .then((bytes) => {
-        this.failedUntil.delete(key);
+        this.failedUntil.delete(url);
+        this.recent.set(url, bytes);
         return bytes;
       })
       .catch((error) => {
-        this.failedUntil.set(key, Date.now() + this.options.negativeTtlMs);
+        this.failedUntil.set(url, Date.now() + this.options.negativeTtlMs);
         throw error;
       })
-      .finally(() => this.pending.delete(key));
-    this.pending.set(key, promise);
+      .finally(() => this.pending.delete(url));
+    this.pending.set(url, promise);
     return promise;
   }
 
-  private async download(key: string, url: string): Promise<Uint8Array> {
+  private async download(url: string): Promise<Uint8Array> {
     const dir = this.options.cacheDir;
-    const file = dir ? join(dir, `${key}.ttf`) : undefined;
+    const file = dir ? join(dir, `${createHash("sha256").update(url).digest("hex").slice(0, 32)}.ttf`) : undefined;
     if (file) {
       const cached = await readFile(file).catch(() => null);
       if (cached && isFont(cached)) return new Uint8Array(cached);
     }
     const { bytes } = await safeFetch(url, this.options.policy);
-    if (!isFont(bytes)) throw new Error(`Fallback font ${key} is not a TrueType/OpenType file`);
+    if (!isFont(bytes)) throw new Error(`Fallback font ${url} is not a TrueType/OpenType file`);
     if (file && dir) {
       // Best effort, atomic: a crash mid-write never leaves a truncated font behind.
       const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
@@ -143,7 +150,7 @@ export class FontSet {
 
 function isFont(bytes: Uint8Array): boolean {
   if (bytes.length < 12) return false;
-  const tag = (bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!;
+  const tag = ((bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) >>> 0;
   // TrueType 1.0, 'true', 'OTTO' (CFF), 'ttcf'.
   return tag === 0x00010000 || tag === 0x74727565 || tag === 0x4f54544f || tag === 0x74746366;
 }

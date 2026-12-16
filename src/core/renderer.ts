@@ -241,11 +241,13 @@ export class NeviRenderer {
       const { node } = await fromJsx(card.render(model, context), { defaultStyles: false });
 
       // 3. Emoji in the tree's text, drawn as images.
+      const texts: string[] = [];
+      collectText(node, (text) => texts.push(text));
       let graphemeImages: Record<string, string> = {};
       let emojiSources: Array<{ src: string; data: Uint8Array }> = [];
       if (this.emoji) {
         const found = new Set<string>();
-        collectText(node, (text) => findEmoji(text, found));
+        for (const text of texts) findEmoji(text, found);
         if (found.size > 0) {
           const loaded = await this.emoji.loadAll(found, signal);
           graphemeImages = loaded.graphemeImages;
