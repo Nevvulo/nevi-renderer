@@ -1,11 +1,13 @@
 import { availableParallelism } from "node:os";
 import { Renderer as Takumi } from "@takumi-rs/core";
 import { fromJsx } from "@takumi-rs/helpers/jsx";
+import { createElement } from "react";
 import type { CardContext, CardDefinition, CardImage } from "./card";
 import { EmojiStore, findEmoji, TWEMOJI_BASE } from "./emoji";
 import { FontSet, type CustomFont } from "./fonts";
 import { ImageStore, type ResolvedImage } from "./images";
 import { Limiter, QueueFullError } from "./limiter";
+import { untilAborted } from "./lru";
 import type { FetchPolicy } from "./net";
 
 export type StaticFormat = "png" | "webp" | "jpeg";
@@ -65,6 +67,11 @@ export interface RendererOptions {
     /** Longest animation produced; longer sources are cut. @default 4000 */
     maxDurationMs?: number;
   };
+  /**
+   * Colour behind the card's rounded corners in JPEG output, which has no transparency. Discord's
+   * dark theme by default. @default "#313338"
+   */
+  matte?: string;
   /** Memory the native renderer keeps for decoded fonts, images and glyphs. @default 128 MiB */
   rendererCacheBytes?: number;
 }
@@ -129,7 +136,7 @@ export class NeviRenderer {
   private readonly images: ImageStore;
   private readonly emoji: EmojiStore | null;
   private readonly limiter: Limiter;
-  private readonly options: Required<Pick<RendererOptions, "scale" | "format" | "quality" | "timeoutMs">> & {
+  private readonly options: Required<Pick<RendererOptions, "scale" | "format" | "quality" | "timeoutMs" | "matte">> & {
     animation: Required<NonNullable<RendererOptions["animation"]>>;
   };
   private rendered = 0;
@@ -139,35 +146,39 @@ export class NeviRenderer {
 
   constructor(options: RendererOptions = {}) {
     this.options = {
-      scale: clamp(options.scale ?? 2, 0.25, 4),
-      format: options.format ?? "png",
-      quality: clamp(options.quality ?? 90, 1, 100),
-      timeoutMs: options.timeoutMs ?? 15_000,
+      scale: num(options.scale, 2, 0.25, 4),
+      format: pick(options.format, STATIC_FORMATS, "png"),
+      quality: Math.round(num(options.quality, 90, 1, 100)),
+      timeoutMs: ms(options.timeoutMs, 15_000),
+      matte: typeof options.matte === "string" ? options.matte : "#313338",
       animation: {
-        format: options.animation?.format ?? "webp",
-        fps: clamp(options.animation?.fps ?? 15, 1, 50),
-        maxDurationMs: clamp(options.animation?.maxDurationMs ?? 4000, 100, 20_000),
+        format: pick(options.animation?.format, ANIMATED_FORMATS, "webp"),
+        fps: Math.round(num(options.animation?.fps, 15, 1, 50)),
+        maxDurationMs: num(options.animation?.maxDurationMs, 4000, 100, 20_000),
       },
     };
     this.takumi = new Takumi({ cache: { maxBytes: options.rendererCacheBytes ?? 128 * 1024 * 1024 } });
-    this.limiter = new Limiter(Math.max(1, options.concurrency ?? availableParallelism()), Math.max(0, options.maxQueue ?? 256));
+    this.limiter = new Limiter(
+      Math.floor(num(options.concurrency, availableParallelism(), 1, 1024)),
+      Math.floor(num(options.maxQueue, 256, 0, 1_000_000)),
+    );
 
     const img = options.images ?? {};
     this.images = new ImageStore({
       policy: {
-        timeoutMs: img.timeoutMs ?? 5000,
-        maxBytes: img.maxBytes ?? 10 * 1024 * 1024,
-        maxRedirects: img.maxRedirects ?? 3,
+        timeoutMs: ms(img.timeoutMs, 5000),
+        maxBytes: Math.floor(num(img.maxBytes, 10 * 1024 * 1024, 1, 1024 * 1024 * 1024)),
+        maxRedirects: Math.floor(num(img.maxRedirects, 3, 0, 20)),
         allowPrivateNetwork: img.allowPrivateNetwork ?? false,
         allowedHosts: img.allowedHosts,
         fetch: img.fetch,
         resolve: img.resolve,
       },
-      cacheBytes: img.cacheBytes ?? 64 * 1024 * 1024,
-      cacheTtlMs: img.cacheTtlMs ?? 60 * 60 * 1000,
-      negativeTtlMs: img.negativeTtlMs ?? 60 * 1000,
-      maxInputPixels: img.maxInputPixels ?? 25_000_000,
-      maxFrames: img.maxFrames ?? 120,
+      cacheBytes: num(img.cacheBytes, 64 * 1024 * 1024, 0, Number.MAX_SAFE_INTEGER),
+      cacheTtlMs: ms(img.cacheTtlMs, 60 * 60 * 1000),
+      negativeTtlMs: ms(img.negativeTtlMs, 60 * 1000),
+      maxInputPixels: Math.floor(num(img.maxInputPixels, 25_000_000, 1, 1_000_000_000)),
+      maxFrames: Math.floor(num(img.maxFrames, 120, 1, 1000)),
     });
 
     this.emoji =
@@ -177,7 +188,7 @@ export class NeviRenderer {
             baseUrl: options.emoji?.baseUrl ?? TWEMOJI_BASE,
             negativeTtlMs: 5 * 60 * 1000,
             policy: {
-              timeoutMs: options.emoji?.timeoutMs ?? 4000,
+              timeoutMs: ms(options.emoji?.timeoutMs, 4000),
               maxBytes: 256 * 1024,
               maxRedirects: 2,
               allowPrivateNetwork: options.emoji?.baseUrl !== undefined,
@@ -237,9 +248,11 @@ export class NeviRenderer {
       if (warnings.length < MAX_WARNINGS) warnings.push(message);
       else dropped++;
     };
-    const deadline = AbortSignal.timeout(options.timeoutMs ?? this.options.timeoutMs);
+    const timeoutMs = ms(options.timeoutMs, this.options.timeoutMs);
+    const deadline = AbortSignal.timeout(timeoutMs);
     const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
-    const scale = clamp(options.scale ?? this.options.scale, 0.25, 4);
+    const scale = num(options.scale, this.options.scale, 0.25, 4);
+    const quality = Math.round(num(options.quality, this.options.quality, 1, 100));
     const wantAnimated = options.animated === true;
 
     try {
@@ -270,8 +283,16 @@ export class NeviRenderer {
         },
       };
 
-      // 2. Layout tree.
-      const { node } = await fromJsx(card.render(model, context), { defaultStyles: false });
+      const format = animate
+        ? pick(options.animatedFormat, ANIMATED_FORMATS, this.options.animation.format)
+        : pick(options.format, STATIC_FORMATS, this.options.format);
+
+      // 2. Layout tree. JPEG has no alpha, so rounded corners sit on a matte instead of black.
+      let element = card.render(model, context);
+      if (format === "jpeg") {
+        element = createElement("div", { style: { display: "flex", width, height, backgroundColor: this.options.matte } }, element);
+      }
+      const { node } = await fromJsx(element, { defaultStyles: false });
 
       // 3. Emoji in the tree's text, drawn as images.
       const texts: string[] = [];
@@ -291,52 +312,56 @@ export class NeviRenderer {
       signal.throwIfAborted();
 
       const sources = [...[...resolved.values()].map((i) => ({ src: i.src, data: i.data })), ...emojiSources];
-      const shared = {
-        width: width * scale,
-        height: height * scale,
+      const outW = Math.round(width * scale);
+      const outH = Math.round(height * scale);
+      const layout = {
+        width: outW,
+        height: outH,
         devicePixelRatio: scale,
-        fonts: this.fonts.entries as never,
+        // Lazy fallback fonts stop being awaited when this render's signal aborts.
+        fonts: this.fonts.entriesFor(signal) as never,
         graphemeImages,
         // The renderer never downloads anything itself: every image was fetched above.
         images: { sources, allowUrl: () => false, throwOnError: false },
         signal,
       };
 
-      // 4. Rasterise, bounded by the concurrency limit.
-      const release = await this.limiter.acquire(signal);
-      let buffer: Buffer;
-      let format: StaticFormat | AnimatedFormat;
-      try {
-        if (animate) {
-          format = options.animatedFormat ?? this.options.animation.format;
-          const longest = Math.max(...animatedImages.map((i) => i.durationMs));
-          const durationMs = clamp(longest || 1000, 100, this.options.animation.maxDurationMs);
-          buffer = await this.takumi.renderAnimation({
-            ...shared,
-            scenes: [{ node, durationMs }],
+      // 4. Prepare (font downloads and image decoding happen here), outside the concurrency
+      // slot, so a slow font CDN delays only the renders that need that font.
+      const prepared = animate
+        ? await this.takumi.prepareAnimation({
+            ...layout,
+            scenes: [{ node, durationMs: clamp(Math.max(...animatedImages.map((i) => i.durationMs)) || 1000, 100, this.options.animation.maxDurationMs) }],
             fps: this.options.animation.fps,
             format,
-            ...(format === "webp" ? { quality: options.quality ?? this.options.quality } : {}),
-          } as never);
-        } else {
-          format = options.format ?? this.options.format;
-          buffer = await this.takumi.render(node, {
-            ...shared,
-            format,
-            ...(format === "png" ? {} : { quality: options.quality ?? this.options.quality }),
-          } as never);
-        }
-      } finally {
+            ...(format === "webp" ? { quality } : {}),
+          } as never)
+        : await this.takumi.prepare(node, layout as never);
+      signal.throwIfAborted();
+
+      // 5. Rasterise, bounded by the concurrency limit. The deadline rejects at once; the slot
+      // stays taken until the native job really finishes, so `concurrency` stays honest.
+      const release = await this.limiter.acquire(signal);
+      let job: Promise<Buffer>;
+      try {
+        job = animate
+          ? this.takumi.renderAnimation(prepared as never, { signal })
+          : this.takumi.render(prepared as never, { format, ...(format === "png" ? {} : { quality }), signal } as never);
+      } catch (error) {
         release();
+        throw error;
       }
+      job.then(release, release);
+      const buffer = await untilAborted(job, signal);
+      signal.throwIfAborted();
 
       this.rendered++;
       return {
         buffer,
         format,
         mimeType: MIME[format],
-        width: width * scale,
-        height: height * scale,
+        width: outW,
+        height: outH,
         animated: animate,
         warnings: dropped ? [...warnings, `${dropped} more warnings not shown`] : warnings,
         elapsedMs: performance.now() - started,
@@ -344,7 +369,7 @@ export class NeviRenderer {
     } catch (error) {
       this.failed++;
       if (deadline.aborted && !options.signal?.aborted) {
-        throw new RenderTimeoutError(options.timeoutMs ?? this.options.timeoutMs, error);
+        throw new RenderTimeoutError(timeoutMs, error);
       }
       throw error;
     }
@@ -386,3 +411,22 @@ function resolveSize<M>(size: number | ((model: M) => number), model: M): number
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : lo));
 }
+
+/** A finite number in [lo, hi], or `fallback` for anything else (NaN, strings, undefined). */
+function num(value: unknown, fallback: number, lo: number, hi: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(hi, Math.max(lo, value)) : fallback;
+}
+
+/** Longest delay timers accept; `Infinity` means "no timeout" and maps here. */
+const MAX_MS = 2_147_483_647;
+
+function ms(value: unknown, fallback: number): number {
+  return value === Infinity ? MAX_MS : Math.round(num(value, fallback, 1, MAX_MS));
+}
+
+function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return allowed.includes(value as T) ? (value as T) : fallback;
+}
+
+const STATIC_FORMATS: readonly StaticFormat[] = ["png", "webp", "jpeg"];
+const ANIMATED_FORMATS: readonly AnimatedFormat[] = ["webp", "gif", "apng"];

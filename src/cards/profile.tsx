@@ -47,6 +47,12 @@ export interface ProfileModel {
 
 const segmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
 
+function rankOf(input: unknown, warn: Warn): number | null {
+  if (input === undefined || input === null) return null;
+  const rank = finite(input, 0, -Infinity, 1e9, "rank", warn);
+  return rank >= 1 ? Math.trunc(rank) : null;
+}
+
 function normalizeProfile(input: ProfileData, warn: Warn): ProfileModel {
   const data = (input ?? {}) as Partial<ProfileData>;
   const background = resolveBackground(data.background, { from: theme.color.profileFrom, to: theme.color.profileTo }, warn);
@@ -119,7 +125,8 @@ function normalizeProfile(input: ProfileData, warn: Warn): ProfileModel {
     progress,
     balance: data.balance === undefined || data.balance === null ? null : finite(data.balance, 0, -1e15, 1e15, "balance", warn),
     currency: text(data.currencySymbol, 4, "z", "currencySymbol", warn),
-    rank: data.rank === undefined || data.rank === null ? null : integer(data.rank, 0, 1, 1e9, "rank", warn) || null,
+    // 0 or negative ("unranked", a findIndex miss) hides the stat rather than showing #1.
+    rank: rankOf(data.rank, warn),
     background,
     badges,
     hiddenBadges,

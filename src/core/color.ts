@@ -6,7 +6,9 @@ export interface Rgba {
   a: number;
 }
 
-const HEX = /^#?([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+// `#` is optional only when the value has a letter: an all-digit string is a Discord integer.
+const HEX = /^(?:#|(?=[0-9]*[a-f]))([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const INT = /^\d{1,8}$/;
 const NUM = "(-?\\d{1,3}(?:\\.\\d+)?%?)";
 const FUNC = new RegExp(`^(rgba?|hsla?)\\(\\s*${NUM}[\\s,]+${NUM}[\\s,]+${NUM}(?:\\s*[,/]\\s*${NUM})?\\s*\\)$`, "i");
 
@@ -18,7 +20,7 @@ const NAMED: Record<string, string> = {
 
 /**
  * Parses a colour from user data: `#rgb[a]`, `#rrggbb[aa]`, `rgb()/rgba()/hsl()/hsla()` with
- * plain numbers, a few names, or a Discord-style integer. Anything else is rejected, so a
+ * plain numbers, a few names, or a Discord-style integer (also as a digit string). Anything else is rejected, so a
  * colour string can never smuggle other CSS (`url(...)`, extra gradient stops) into a card.
  */
 export function parseColor(input: unknown): Rgba | null {
@@ -31,6 +33,8 @@ export function parseColor(input: unknown): Rgba | null {
   if (text.length > 64) return null;
   const named = NAMED[text];
   if (named) return parseColor(named);
+  // Discord colour integers often arrive as strings from JSON or a database ("16711680").
+  if (INT.test(text)) return parseColor(Number(text));
 
   const hex = HEX.exec(text);
   if (hex) {

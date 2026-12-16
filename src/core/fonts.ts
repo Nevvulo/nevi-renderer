@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FALLBACK_FACES } from "../fonts/fallback-manifest";
 import { GEIST_FACES } from "../fonts/geist-data";
-import { Lru } from "./lru";
+import { Lru, untilAborted } from "./lru";
 import { safeFetch, type FetchPolicy } from "./net";
 
 /** A font as the renderer's `fonts` option takes it: eager bytes or a lazy loader. */
@@ -101,6 +101,16 @@ export class FontSet {
       }
     }
     this.entries = entries;
+  }
+
+  /**
+   * The entries for one render: lazy fallbacks stop being awaited once `signal` aborts, while the
+   * shared download carries on for other renders that need the same font.
+   */
+  entriesFor(signal: AbortSignal): readonly FontEntry[] {
+    return this.entries.map((entry) =>
+      typeof entry.data === "function" ? { ...entry, data: ((load) => () => untilAborted(load(), signal))(entry.data) } : entry,
+    );
   }
 
   private loadFallback(url: string): Promise<Uint8Array> {

@@ -158,7 +158,10 @@ Cards that draw images declare them in `images(model)` and read them back with
 - **Renderer.** satori and resvg are gone; cards render through takumi. Output sizes are
   unchanged and the one-call PNG helpers keep their signatures.
 - **SVG helpers** (`renderProfileSVG` and friends) still exist but leave images out; prefer PNG.
-- **Types are wider, not narrower.** `roleColor` accepts Discord colour integers, `avatarUrl` and
+- **The React components** `ProfileCard`, `FarmCard` and `BirdsEyeCard` are no longer exported.
+  Render `profileCard`, `farmCard` or `birdsEyeCard` through a renderer instead.
+- **Types are wider, not narrower.** `roleColor` accepts Discord colour integers (as numbers or
+  digit strings; hex without `#` needs a letter, so `"ff0000"` still works), `avatarUrl` and
   `cropImage` accept `null`, `progress` is optional, badges can carry `imageUrl` or custom emoji
   markup, and profiles take optional `rank` and `currencySymbol`.
 - **Private networks are blocked.** Image URLs that resolve to loopback, private, link-local or

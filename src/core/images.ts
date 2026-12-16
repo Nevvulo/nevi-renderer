@@ -130,18 +130,26 @@ export class ImageStore {
     if (!format) return { ok: false, reason: "unsupported_format" };
 
     try {
-      const probe = await sharp(bytes, { limitInputPixels: this.options.maxInputPixels, animated: true }).metadata();
+      // Without `animated`, the probe checks the pixel limit per frame and still reports the
+      // page count and delays.
+      const probe = await sharp(bytes, { limitInputPixels: this.options.maxInputPixels }).metadata();
+      const frameW = probe.width ?? 0;
+      const frameH = probe.pageHeight ?? probe.height ?? 0;
+      if (!frameW || !frameH) return { ok: false, reason: "decode_failed: no dimensions" };
+      const perFrame = frameW * frameH;
       const pages = probe.pages ?? 1;
-      const isAnimated = animated && pages > 1;
-      const frames = Math.min(pages, this.options.maxFrames);
+      // Every frame is decoded at once, so bound the total pixels as well as the frame count.
+      const frames = animated && pages > 1 ? Math.min(pages, this.options.maxFrames, Math.floor(ANIMATION_PIXEL_BUDGET / perFrame)) : 1;
+      const isAnimated = frames > 1;
       const pipeline = sharp(bytes, {
-        limitInputPixels: this.options.maxInputPixels,
+        limitInputPixels: isAnimated ? perFrame * frames : this.options.maxInputPixels,
         animated: isAnimated,
-        pages: isAnimated ? frames : 1,
+        pages: frames,
         failOn: "error",
       })
         .rotate()
-        .resize(w, h, { fit, position: "attention", background: { r: 0, g: 0, b: 0, alpha: 0 } });
+        // sharp's attention crop does not support multi-page images.
+        .resize(w, h, { fit, position: isAnimated ? "centre" : "attention", background: { r: 0, g: 0, b: 0, alpha: 0 } });
 
       const out = isAnimated
         ? await pipeline.webp({ quality: 90, effort: 0, loop: 0 }).toBuffer({ resolveWithObject: true })
@@ -166,6 +174,9 @@ export class ImageStore {
     }
   }
 }
+
+/** Decoded pixels allowed across all frames of one animated image (~128 MB of RGBA). */
+const ANIMATION_PIXEL_BUDGET = 32_000_000;
 
 function decodeDataUri(uri: string, maxBytes: number): Uint8Array {
   // Base64 is 4/3 the size of its bytes; refuse before decoding anything huge.

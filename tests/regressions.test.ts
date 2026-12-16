@@ -1,7 +1,8 @@
 // Regression tests for bugs found while writing the suite.
 import { describe, expect, test } from "bun:test";
-import { NeviRenderer, QueueFullError, plotShape, profileCard, sanitize } from "../src";
-import { fixture, hermetic, IMAGE_ROUTES, IMG, imageFetch, stubResolve } from "./helpers";
+import sharp from "sharp";
+import { NeviRenderer, QueueFullError, RenderTimeoutError, parseColor, plotShape, profileCard, sanitize, toHex } from "../src";
+import { fixture, hermetic, IMAGE_ROUTES, IMG, imageFetch, isJpeg, isWebp, stubResolve, webpChunks } from "./helpers";
 import * as sample from "./samples";
 
 describe("regressions", () => {
@@ -52,5 +53,93 @@ describe("regressions", () => {
     await expect(r.render(profileCard, data)).rejects.toBeInstanceOf(QueueFullError);
     expect((await first).warnings).toEqual([]);
     expect(r.stats().inFlight).toBe(0);
+  });
+});
+
+async function animatedGif(width: number, height: number, frames: number): Promise<Buffer> {
+  const pngs = await Promise.all(
+    Array.from({ length: frames }, (_, i) =>
+      sharp({ create: { width, height, channels: 3, background: { r: (i * 53) % 256, g: (i * 97) % 256, b: (i * 151) % 256 } } }).png().toBuffer(),
+    ),
+  );
+  return sharp(pngs, { join: { animated: true } }).gif({ delay: 50, loop: 0, effort: 1 }).toBuffer();
+}
+
+function served(bytes: Buffer, type = "image/gif") {
+  return () => new Response(new Uint8Array(bytes), { headers: { "content-type": type } });
+}
+
+describe("review fixes", () => {
+  test("animated non-square background and avatar survive animated: true", async () => {
+    const wide = await animatedGif(480, 270, 3);
+    const tall = await animatedGif(100, 160, 3);
+    const routes = { ...IMAGE_ROUTES, "/wide.gif": served(wide), "/tall.gif": served(tall) };
+    const r = new NeviRenderer({ ...hermetic().options, images: { fetch: imageFetch(routes).fetch, resolve: stubResolve } });
+    const data = sample.profile(IMG, { avatarUrl: `${IMG}tall.gif`, background: { type: "image", imageUrl: `${IMG}wide.gif` } });
+    const result = await r.render(profileCard, data, { animated: true });
+    expect(result.warnings).toEqual([]);
+    expect(result.animated).toBe(true);
+    expect(isWebp(result.buffer) && webpChunks(result.buffer).includes("ANIM")).toBe(true);
+  });
+
+  test("the pixel limit is per frame: a 512x512 avatar with many frames still loads", async () => {
+    const gif = await animatedGif(512, 512, 100);
+    expect((await sharp(gif).metadata()).pages).toBeGreaterThan(50);
+    const routes = { ...IMAGE_ROUTES, "/many.gif": served(gif) };
+    const r = new NeviRenderer({ ...hermetic().options, images: { fetch: imageFetch(routes).fetch, resolve: stubResolve } });
+    const data = sample.profile(IMG, { avatarUrl: `${IMG}many.gif` });
+    expect((await r.render(profileCard, data)).warnings).toEqual([]);
+    const animated = await r.render(profileCard, data, { animated: true });
+    expect(animated.warnings).toEqual([]);
+    expect(animated.animated).toBe(true);
+  });
+
+  test("Discord colour integers as digit strings", () => {
+    const hex = (v: unknown) => {
+      const c = parseColor(v);
+      return c ? toHex(c) : null;
+    };
+    expect(hex("16711680")).toBe("#ff0000");
+    expect(hex("5793266")).toBe("#5865f2");
+    expect(hex("255")).toBe("#0000ff");
+    expect(hex("ff0000")).toBe("#ff0000");
+    expect(hex("#123")).toBe("#112233");
+  });
+
+  test("rank 0 or below means unranked", () => {
+    for (const rank of [0, -1, "0"]) {
+      expect(profileCard.normalize(sample.profile(IMG, { rank: rank as number }), () => {}).rank).toBeNull();
+    }
+    expect(profileCard.normalize(sample.profile(IMG, { rank: 3 }), () => {}).rank).toBe(3);
+  });
+
+  test("bad renderer and render options fall back instead of failing every render", async () => {
+    const r = new NeviRenderer({ ...hermetic().options, concurrency: Number.NaN, maxQueue: Number.NaN, timeoutMs: Infinity, quality: Number.NaN, scale: Number.NaN });
+    const data = sample.profile(IMG);
+    const a = await r.render(profileCard, data, { format: "jpg" as never, quality: -5, timeoutMs: Number.NaN, scale: Number.NaN });
+    expect(a.format).toBe("png");
+    expect([a.width, a.height]).toEqual([1200, 680]);
+    const b = await r.render(profileCard, data, { format: "webp", quality: Number.NaN, scale: 1.1 });
+    expect([b.width, b.height]).toEqual([660, 374]);
+  });
+
+  test("JPEG corners sit on the matte, not black", async () => {
+    const r = new NeviRenderer({ ...hermetic().options, matte: "#ffffff" });
+    const result = await r.render(profileCard, sample.profile(IMG), { format: "jpeg" });
+    expect(isJpeg(result.buffer)).toBe(true);
+    const { data } = await sharp(result.buffer).raw().toBuffer({ resolveWithObject: true });
+    expect(Math.min(data[0]!, data[1]!, data[2]!)).toBeGreaterThan(240);
+  });
+
+  test("a hung fallback-font download times out only the renders that need it", async () => {
+    const hang = (async (_input: unknown, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true }))) as typeof fetch;
+    const r = new NeviRenderer({ ...hermetic().options, concurrency: 1, fonts: { fallbacks: true, fetch: hang, resolve: stubResolve } });
+    const started = performance.now();
+    const cjk = r.render(profileCard, sample.profile(IMG, { displayName: "\u{65e5}\u{672c}\u{8a9e}" }), { timeoutMs: 400 });
+    const latin = r.render(profileCard, sample.profile(IMG, { displayName: "latin" }));
+    await expect(cjk).rejects.toBeInstanceOf(RenderTimeoutError);
+    expect((await latin).warnings).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(2000);
   });
 });

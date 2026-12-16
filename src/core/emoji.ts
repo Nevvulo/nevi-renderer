@@ -99,10 +99,19 @@ export class EmojiStore {
     if (cached) return Promise.resolve(cached);
     // Shared by every render waiting on this emoji: no single caller's signal cancels it.
     const shared = this.inflight.run(name, async () => {
-      const url = `${this.options.baseUrl}${name}.svg`;
+      let url = `${this.options.baseUrl}${name}.svg`;
       let outcome: Outcome;
       try {
-        const { bytes } = await safeFetch(url, this.options.policy);
+        let bytes: Uint8Array;
+        try {
+          ({ bytes } = await safeFetch(url, this.options.policy));
+        } catch (error) {
+          // A few ZWJ sequences are filed without FE0F (eye in speech bubble): try that once.
+          const stripped = name.replace(/-fe0f/g, "");
+          if (!(error instanceof FetchError && error.status === 404) || stripped === name) throw error;
+          url = `${this.options.baseUrl}${stripped}.svg`;
+          ({ bytes } = await safeFetch(url, this.options.policy));
+        }
         const head = new TextDecoder().decode(bytes.subarray(0, 256));
         outcome = /<svg[\s>]/i.test(head) ? { ok: true, src: url, data: bytes } : { ok: false };
       } catch (error) {
