@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import sharp from "sharp";
 import { NeviRenderer, QueueFullError, RenderTimeoutError, birdsEyeCard, farmCard, formatNumber, parseColor, plotShape, profileCard, sanitize, toHex } from "../src";
+import { ImageStore } from "../src/core/images";
 import { fixture, hermetic, IMAGE_ROUTES, IMG, imageFetch, isJpeg, isWebp, stubResolve, webpChunks } from "./helpers";
 import * as sample from "./samples";
 
@@ -166,14 +167,20 @@ describe("security review fixes", () => {
     await r.render(birdsEyeCard, { plots: [plot, trap], username: trap } as never);
   });
 
-  test("a tiny GIF with many frames as an animated background stays cheap", async () => {
+  test("a tiny GIF with many frames as an animated background is bounded in frames", async () => {
     const gif = await animatedGif(4, 2, 120);
-    const routes = { ...IMAGE_ROUTES, "/tiny.gif": served(gif) };
-    const r = new NeviRenderer({ ...hermetic().options, images: { fetch: imageFetch(routes).fetch, resolve: stubResolve } });
-    const started = performance.now();
-    const result = await r.render(profileCard, sample.profile(IMG, { background: { type: "image", imageUrl: `${IMG}tiny.gif`, animated: true } }), { animated: true });
-    expect(result.animated).toBe(true);
-    expect(performance.now() - started).toBeLessThan(4000);
+    const store = new ImageStore({
+      policy: { timeoutMs: 1000, maxBytes: 1 << 20, maxRedirects: 0, allowPrivateNetwork: false },
+      cacheBytes: 1 << 26, cacheTtlMs: 60_000, negativeTtlMs: 1000, maxInputPixels: 25_000_000, maxFrames: 120, maxDurationMs: 4000,
+    });
+    const url = `data:image/gif;base64,${gif.toString("base64")}`;
+    const outcome = await store.load({ url, width: 600, height: 340, fit: "cover", animated: true }, 2, true);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    const pages = (await sharp(Buffer.from(outcome.image.data), { animated: true }).metadata()).pages ?? 1;
+    // 24 MP of output frames at 1200x680 is 29 frames, not 120.
+    expect(pages).toBeGreaterThan(1);
+    expect(pages).toBeLessThanOrEqual(30);
   });
 });
 
