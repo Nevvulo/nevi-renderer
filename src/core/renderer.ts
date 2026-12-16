@@ -277,7 +277,8 @@ export class NeviRenderer {
           if (!request.url) return;
           const outcome = await this.images.load(request, scale, wantAnimated, signal);
           if (outcome.ok) resolved.set(key, outcome.image);
-          else warn(`image ${key}: ${outcome.reason}`);
+          // Keys can hold a whole data: URI; a warning names it, it does not repeat megabytes of it.
+          else warn(`image ${key.length > 96 ? `${key.slice(0, 93)}...` : key}: ${outcome.reason}`);
         }),
       );
       signal.throwIfAborted();
@@ -321,7 +322,7 @@ export class NeviRenderer {
       }
       signal.throwIfAborted();
 
-      const { tree, dropped: undrawable, needed } = finishTree(node, graphemeImages, this.fonts);
+      const { tree, dropped: undrawable, needed } = finishTree(node, graphemeImages, this.fonts, card.emojiStyle);
       if (undrawable) warn(`text: dropped ${undrawable} character${undrawable === 1 ? "" : "s"} no font or emoji image draws`);
 
       const sources = [...[...resolved.values()].map((i) => ({ src: i.src, data: i.data })), ...emojiSources];
@@ -378,7 +379,7 @@ export class NeviRenderer {
         warn(`animation: ${buffer.byteLength} bytes is over the ${this.options.animation.maxBytes} byte budget, rendered still`);
         // Rebuilt without the matte: PNG keeps the rounded corners transparent.
         const { node: stillNode } = await fromJsx(card.render(model, { ...context, animated: false }), { defaultStyles: false });
-        const stillTree = finishTree(stillNode, graphemeImages, this.fonts);
+        const stillTree = finishTree(stillNode, graphemeImages, this.fonts, card.emojiStyle);
         const still = await untilAborted(this.takumi.prepare(stillTree.tree as never, layout as never), signal);
         const releaseStill = await this.limiter.acquire(signal);
         let stillJob: Promise<Buffer>;
@@ -421,7 +422,7 @@ export class NeviRenderer {
     const width = Math.round(resolveSize(card.width, model));
     const height = Math.round(resolveSize(card.height, model));
     const { node } = await fromJsx(card.render(model, { animated: false, image: () => null }), { defaultStyles: false });
-    const { tree, needed } = finishTree(node, {}, this.fonts);
+    const { tree, needed } = finishTree(node, {}, this.fonts, card.emojiStyle);
     const signal = AbortSignal.timeout(this.options.timeoutMs);
     try {
       await untilAborted(this.fonts.pinFallbacks(this.takumi, needed), signal);
@@ -515,16 +516,21 @@ function dropUndrawable(node: unknown, images: Record<string, string>, fonts: Fo
  * codepoints that take a fallback face. Emoji go in as `<img>` nodes rather than takumi's
  * `graphemeImages`, which (as of 2.23.2) leaks native memory on every render that uses it.
  */
-function finishTree(node: unknown, images: Record<string, string>, fonts: FontSet): { tree: unknown; dropped: number; needed: Set<number> } {
+function finishTree(
+  node: unknown,
+  images: Record<string, string>,
+  fonts: FontSet,
+  emojiStyle?: CardDefinition<unknown, unknown>["emojiStyle"],
+): { tree: unknown; dropped: number; needed: Set<number> } {
   const needed = new Set<number>();
   const dropped = dropUndrawable(node, images, fonts, needed);
-  const tree = Object.keys(images).length > 0 ? inlineEmoji(node, images) : node;
+  const tree = Object.keys(images).length > 0 ? inlineEmoji(node, images, emojiStyle ? { ...EMOJI_STYLE, ...emojiStyle } : EMOJI_STYLE) : node;
   return { tree, dropped, needed };
 }
 
 const EMOJI_STYLE = { display: "inline", width: "1em", height: "1em", margin: "0 0.05em", verticalAlign: "-0.1em" };
 
-function inlineEmoji(node: unknown, images: Record<string, string>, depth = 0): unknown {
+function inlineEmoji(node: unknown, images: Record<string, string>, style: object, depth = 0): unknown {
   if (!node || typeof node !== "object" || depth > 256) return node;
   const n = node as TreeNode;
   if (typeof n.text === "string") {
@@ -541,14 +547,14 @@ function inlineEmoji(node: unknown, images: Record<string, string>, depth = 0): 
       found = true;
       if (run) children.push({ type: "text", text: run, style: { display: "inline" } });
       run = "";
-      children.push({ type: "image", src, style: EMOJI_STYLE });
+      children.push({ type: "image", src, style });
     }
     if (!found) return node;
     if (run) children.push({ type: "text", text: run, style: { display: "inline" } });
     // The text node's own box (size, padding, flex centring, ellipsis) stays on the container.
     return { type: "container", ...(n.tagName === undefined ? {} : { tagName: n.tagName }), style: n.style, children };
   }
-  if (Array.isArray(n.children)) return { ...n, children: n.children.map((child) => inlineEmoji(child, images, depth + 1)) };
+  if (Array.isArray(n.children)) return { ...n, children: n.children.map((child) => inlineEmoji(child, images, style, depth + 1)) };
   return node;
 }
 

@@ -35,6 +35,8 @@ const badges = (n: number) =>
 // biome-ignore lint: heterogeneous card table
 const cases: Array<[name: string, card: CardDefinition<any, any>, input: unknown]> = [
   ["profile-default", profileCard, sample.profile(IMG)],
+  // Emoji inside text: their spacing and baseline in a name and a role.
+  ["profile-emoji-text", profileCard, sample.profile(IMG, { displayName: "\u{1F525} Nevulo \u{1F525}\u2B50", roleName: "\u{1F33B} Mod \u{1F4B0}" })],
   [
     "profile-gradient",
     profileCard,

@@ -26,6 +26,18 @@ export interface PlotModel {
 }
 
 const STATES: readonly SlotState[] = ["empty", "growing", "ready"];
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+
+/** The first `n` graphemes, cut without an ellipsis: the tile clips a crop like 0.x did. */
+function firstGraphemes(value: string, n: number): string {
+  let out = "";
+  let count = 0;
+  for (const { segment } of graphemes.segment(value)) {
+    if (count++ === n) break;
+    out += segment;
+  }
+  return out;
+}
 
 /**
  * Validates a plot: slot numbers must be unique and inside the plot, states known, percentages
@@ -62,7 +74,7 @@ export function normalizePlot(input: PlotData | undefined, warn: Warn, path = "p
     slots[number - 1] = {
       number,
       state,
-      emoji: asEmoji(text(raw.cropEmoji, 2, "", `${path}.slots[${i}].cropEmoji`, warn)),
+      emoji: asEmoji(firstGraphemes(text(raw.cropEmoji, 16, "", `${path}.slots[${i}].cropEmoji`, warn), 2)),
       image: imageUrl(raw.cropImage, `${path}.slots[${i}].cropImage`, warn),
       name: text(raw.cropName, 24, "", `${path}.slots[${i}].cropName`, warn),
       percent: state === "ready" ? 100 : finite(raw.percentComplete, 0, 0, 100, `${path}.slots[${i}].percentComplete`, warn),
@@ -80,7 +92,7 @@ export function normalizePlot(input: PlotData | undefined, warn: Warn, path = "p
   }
 
   return {
-    number: integer(data.plotNumber, 1, 1, 9999, `${path}.plotNumber`, warn),
+    number: integer(data.plotNumber, 1, 0, 9999, `${path}.plotNumber`, warn),
     totalSlots,
     ...shape,
     slots,

@@ -30,6 +30,11 @@ export interface CardDefinition<Input, Model> {
   /** The images the card draws, by key. */
   images?(model: Model): Record<string, ImageRequest>;
   render(model: Model, context: CardContext): ReactElement;
+  /**
+   * How emoji inside text are placed. Each is drawn as a 1em image; the defaults suit most text.
+   * @default { margin: "0 0.05em", verticalAlign: "-0.1em" }
+   */
+  emojiStyle?: { margin?: string; verticalAlign?: string };
 }
 
 export function defineCard<Input, Model>(definition: CardDefinition<Input, Model>): CardDefinition<Input, Model> {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fitTiles, MAX_SLOTS, plotShape, QUADRANT_ORDER, slotPosition, tileOffset } from "../../src/cards/farm-layout";
+import { farmGrid, MAX_SLOTS, plotShape, QUADRANT_ORDER, slotPosition } from "../../src/cards/farm-layout";
 import { normalizePlot } from "../../src/cards/farm-model";
 import type { PlotData } from "../../src/types";
 
@@ -52,16 +52,19 @@ describe("farm layout", () => {
     expect(plotShape(Infinity)).toEqual({ quadrants: 9, columns: 6, rows: 6 });
   });
 
-  // plotShape(NaN): see tests/known-issues.test.ts.
+  // plotShape(NaN): see tests/regressions.test.ts.
 
-  test("tile grids fit the box", () => {
+  test("tile grids fit the box, with the original tile sizes", () => {
     for (const total of [1, 4, 5, 8, 9, 16, 17, 24, 25, 36]) {
       const { columns, rows } = plotShape(total);
-      const grid = fitTiles(columns, rows, 540, 268);
+      const grid = farmGrid(columns, rows);
       expect(grid.width).toBeLessThanOrEqual(540);
-      expect(grid.height).toBeLessThanOrEqual(268);
-      expect(tileOffset(columns - 1, grid) + grid.tile).toBeCloseTo(grid.width, 5);
+      expect(grid.height).toBeLessThanOrEqual(280);
+      expect(grid.width).toBe(columns * grid.tile + (columns - 1) * grid.gap);
     }
+    expect(farmGrid(2, 2).tile).toBe(72);
+    expect(farmGrid(4, 4).tile).toBe(64);
+    expect(farmGrid(6, 6).tile).toBe(40);
   });
 });
 

@@ -1,28 +1,50 @@
 /** @jsxImportSource react */
-import type { ReactElement } from "react";
+import type { CSSProperties, ReactElement, ReactNode } from "react";
 import { defineCard, type CardContext, type CardDefinition } from "../core/card";
 import { integer, text, type Warn } from "../core/sanitize";
-import type { FarmData } from "../types";
-import { fitTiles, QUADRANT_ORDER, tileOffset, type TileGrid } from "./farm-layout";
+import type { FarmData, SlotState } from "../types";
+import { farmGrid, QUADRANT_ORDER, slotPosition, type FarmGrid } from "./farm-layout";
 import { normalizePlot, type PlotModel, type SlotModel } from "./farm-model";
-import { theme } from "./theme";
-import { CardShell, Ellipsis, Legend, Pill, type LegendItem } from "./ui";
+
+// The farm cards keep the look of 0.x on purpose; only the input handling changed. `minHeight: 0`
+// on flex-grown boxes reproduces the old Yoga layout, where they could shrink below their content.
 
 export const FARM_WIDTH = 600;
 export const FARM_HEIGHT = 400;
-const PAD_X = 30;
-const GRID_MAX_W = FARM_WIDTH - PAD_X * 2;
-const GRID_MAX_H = 268;
+
+export const SLOT_COLOR: Record<SlotState, string> = { empty: "#4a3c2a", growing: "#5c4a32", ready: "#2e6b1f" };
+const EDGE = "rgba(255, 255, 255, 0.15)";
+const SPRINKLER_BLUE = "rgba(59, 130, 246, 0.7)";
+const LABEL = "rgba(255, 255, 255, 0.6)";
+const TITLE: CSSProperties = { fontSize: 20, fontWeight: 700, color: "#ffffff" };
+/** Single-line text that ends in an ellipsis instead of pushing the header off the card. */
+export const ELLIPSIS: CSSProperties = { display: "block", minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" };
+/** Emoji sat on the text the way the 0.x renderer drew them: centred in the line, no side margin. */
+export const FARM_EMOJI = { margin: "0", verticalAlign: "-0.15em" };
+
+/** "<name>'s Farm": only the name shrinks, so a long one keeps its suffix. */
+export function OwnerTitle({ name, suffix, style }: { name: string; suffix: string; style: CSSProperties }): ReactElement {
+  return (
+    <div style={{ display: "flex", minWidth: 0, flexShrink: 1 }}>
+      <span style={{ ...ELLIPSIS, ...style }}>{name}</span>
+      <span style={{ ...style, flexShrink: 0 }}>{suffix}</span>
+    </div>
+  );
+}
 
 export interface FarmModel {
   username: string;
   totalPlots: number;
   plot: PlotModel;
-  grid: TileGrid;
+  grid: FarmGrid;
 }
 
 function normalizeFarm(input: FarmData, warn: Warn): FarmModel {
   const data = (input ?? {}) as Partial<FarmData>;
+  if (data.plot != null && (typeof data.plot !== "object" || Array.isArray(data.plot))) {
+    warn("plot: expected an object, ignored");
+    data.plot = undefined;
+  }
   // Legacy flat shape: { slots, totalSlots } without `plot`.
   const plotInput = data.plot ?? { plotNumber: 1, slots: data.slots ?? [], totalSlots: data.totalSlots ?? 0 };
   const plot = normalizePlot(plotInput, warn);
@@ -30,180 +52,177 @@ function normalizeFarm(input: FarmData, warn: Warn): FarmModel {
     username: text(data.username, 32, "Farmer", "username", warn),
     totalPlots: integer(data.totalPlots, 1, 1, 9999, "totalPlots", warn),
     plot,
-    grid: fitTiles(plot.columns, plot.rows, GRID_MAX_W, GRID_MAX_H),
+    grid: farmGrid(plot.columns, plot.rows),
   };
 }
 
-export const farmLegend = (sprinklers: boolean): LegendItem[] => [
-  { label: "Empty", swatch: { backgroundColor: theme.color.soil, border: `1px solid ${theme.color.border}` } },
-  { label: "Growing", swatch: { backgroundColor: theme.color.growing, border: `1px solid ${theme.color.border}` } },
-  { label: "Ready", swatch: { backgroundImage: `linear-gradient(135deg, ${theme.color.readyFrom}, ${theme.color.readyTo})`, border: `1px solid ${theme.color.gold}` } },
-  ...(sprinklers ? [{ label: "Watered", swatch: { backgroundColor: theme.color.waterSoft, border: `1px solid ${theme.color.waterBorder}` } }] : []),
-];
-
-function Tile({ slot, size, src }: { slot: SlotModel; size: number; src: string | null }): ReactElement {
-  const icon = Math.round(size * (slot.state === "ready" ? 0.58 : 0.5));
-  const bar = Math.max(3, Math.round(size * 0.09));
-  const showNumber = slot.state === "empty" || size >= 46;
-  const crop = src ? (
-    <img src={src} width={icon} height={icon} style={{ width: icon, height: icon, opacity: slot.state === "growing" ? 0.9 : 1 }} />
-  ) : slot.emoji ? (
-    <span style={{ fontSize: icon, lineHeight: 1, opacity: slot.state === "growing" ? 0.9 : 1 }}>{slot.emoji}</span>
-  ) : null;
-
+/** The green card both farm views share: gradient, a light shade and a hairline border. */
+export function FarmShell({ children }: { children: ReactNode }): ReactElement {
+  const layer: CSSProperties = { display: "flex", position: "absolute", top: 0, left: 0, right: 0, bottom: 0 };
   return (
     <div
       style={{
         display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
+        flexDirection: "column",
+        width: FARM_WIDTH,
+        height: FARM_HEIGHT,
+        borderRadius: 16,
+        overflow: "hidden",
+        fontFamily: "Geist",
+        // The 0.x renderer's "normal" line height for Geist (ascent + descent, no line gap), and
+        // its unkerned text widths.
+        lineHeight: 1.14,
+        fontFeatureSettings: '"kern" 0',
         position: "relative",
-        width: size,
-        height: size,
-        borderRadius: theme.radius.tile,
-        ...(slot.state === "ready"
-          ? { backgroundImage: `linear-gradient(135deg, ${theme.color.readyFrom}, ${theme.color.readyTo})`, border: `2px solid ${theme.color.gold}` }
-          : { backgroundColor: slot.state === "growing" ? theme.color.growing : theme.color.soil, border: `1px solid ${theme.color.soilEdge}` }),
+        backgroundImage: "linear-gradient(135deg, #2d5016, #1a3309)",
       }}
     >
-      {slot.state !== "empty" && crop}
-      {showNumber && (
-        <span
-          style={
-            slot.state === "empty"
-              ? { fontSize: Math.max(9, Math.round(size * 0.28)), fontWeight: 700, color: theme.color.textGhost }
-              : { position: "absolute", top: 3, left: 5, fontSize: Math.max(8, Math.round(size * 0.17)), fontWeight: 700, color: "rgba(255, 255, 255, 0.55)" }
-          }
-        >
-          {slot.number}
-        </span>
-      )}
+      <div style={{ ...layer, backgroundColor: "rgba(0, 0, 0, 0.1)" }} />
+      <div style={{ ...layer, borderRadius: 16, border: `1px solid ${EDGE}` }} />
+      <div style={{ display: "flex", flexDirection: "column", padding: "24px 30px", position: "relative", flex: 1, minHeight: 0 }}>{children}</div>
+    </div>
+  );
+}
+
+function Slot({ slot, size, src }: { slot: SlotModel; size: number; src: string | null }): ReactElement {
+  const icon = Math.floor(size * 0.5);
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        width: size,
+        height: size,
+        backgroundColor: SLOT_COLOR[slot.state],
+        borderRadius: 8,
+        border: `1px solid ${EDGE}`,
+        position: "relative",
+        overflow: "hidden",
+      }}
+    >
       {slot.state === "growing" && (
         <div
           style={{
             display: "flex",
             position: "absolute",
-            left: 4,
-            right: 4,
-            bottom: 4,
-            height: bar,
-            borderRadius: bar / 2,
-            backgroundColor: "rgba(0, 0, 0, 0.38)",
+            top: 0,
+            left: 0,
+            bottom: 0,
+            width: `${Math.max(slot.percent, 2)}%`,
+            backgroundColor: "rgba(241, 196, 15, 0.25)",
           }}
-        >
-          <div style={{ display: "flex", width: `${Math.max(slot.percent, 4)}%`, height: bar, borderRadius: bar / 2, backgroundColor: theme.color.growFill }} />
-        </div>
+        />
       )}
-      {slot.state === "ready" && size >= 30 && (
-        <div style={{ display: "flex", position: "absolute", top: 4, right: 4, width: 7, height: 7, borderRadius: 4, backgroundColor: theme.color.gold }} />
+      {src ? (
+        <img src={src} width={icon} height={icon} style={{ width: icon, height: icon, position: "relative" }} />
+      ) : slot.emoji ? (
+        <span style={{ fontSize: icon, lineHeight: 1, position: "relative" }}>{slot.emoji}</span>
+      ) : null}
+      {slot.state === "empty" && (
+        <span style={{ fontSize: Math.floor(size * 0.25), color: "rgba(255, 255, 255, 0.3)", fontWeight: 700 }}>{slot.number}</span>
       )}
     </div>
   );
 }
 
-/** The tiles of one plot, absolutely positioned so layout never depends on wrap rounding. */
-export function PlotGrid({ plot, grid, ctx }: { plot: PlotModel; grid: TileGrid; ctx: CardContext }): ReactElement {
-  const pad = 5;
+function Swatch({ color, label }: { color: string; label: string }): ReactElement {
   return (
-    <div style={{ display: "flex", position: "relative", width: grid.width, height: grid.height }}>
-      {plot.sprinklers.map((q) => {
-        const [qr, qc] = QUADRANT_ORDER[q - 1]!;
-        const x = tileOffset(qc * 2, grid);
-        const y = tileOffset(qr * 2, grid);
-        const span = grid.tile * 2 + grid.gap;
-        return (
-          <div
-            key={`water-${q}`}
-            style={{
-              display: "flex",
-              position: "absolute",
-              left: x - pad,
-              top: y - pad,
-              width: span + pad * 2,
-              height: span + pad * 2,
-              borderRadius: theme.radius.tile + 4,
-              backgroundColor: theme.color.waterSoft,
-              border: `1px solid ${theme.color.waterBorder}`,
-            }}
-          />
-        );
-      })}
-      {plot.slots.map((slot) => {
-        const index = slot.number - 1;
-        const quadrant = Math.floor(index / 4);
-        const within = index % 4;
-        const [qr, qc] = QUADRANT_ORDER[quadrant]!;
-        const col = qc * 2 + (within % 2);
-        const row = qr * 2 + Math.floor(within / 2);
-        return (
-          <div key={slot.number} style={{ display: "flex", position: "absolute", left: tileOffset(col, grid), top: tileOffset(row, grid) }}>
-            <Tile slot={slot} size={grid.tile} src={slot.image ? (ctx.image(`crop:${slot.image}`)?.src ?? null) : null} />
-          </div>
-        );
-      })}
-      {plot.sprinklers.map((q) => {
-        const [qr, qc] = QUADRANT_ORDER[q - 1]!;
-        const size = Math.max(18, Math.min(26, Math.round(grid.tile * 0.42)));
-        const cx = tileOffset(qc * 2, grid) + grid.tile + grid.gap / 2;
-        const cy = tileOffset(qr * 2, grid) + grid.tile + grid.gap / 2;
-        return (
-          <div
-            key={`sprinkler-${q}`}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              position: "absolute",
-              left: cx - size / 2,
-              top: cy - size / 2,
-              width: size,
-              height: size,
-              borderRadius: size / 2,
-              backgroundColor: theme.color.water,
-              border: "2px solid rgba(255, 255, 255, 0.85)",
-              fontSize: Math.round(size * 0.55),
-            }}
-          >
-            💧
-          </div>
-        );
-      })}
+    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+      <div style={{ display: "flex", width: 12, height: 12, backgroundColor: color, borderRadius: 3, border: `1px solid ${EDGE}` }} />
+      <span style={{ fontSize: 11, color: LABEL }}>{label}</span>
     </div>
   );
 }
 
 function FarmCardView({ model, ctx }: { model: FarmModel; ctx: CardContext }): ReactElement {
-  const { plot } = model;
+  const { plot, grid } = model;
+  const { tile, gap } = grid;
   return (
-    <CardShell width={FARM_WIDTH} height={FARM_HEIGHT} background={{ backgroundImage: `linear-gradient(135deg, ${theme.color.farmFrom}, ${theme.color.farmTo})` }}>
-      <div style={{ display: "flex", flexDirection: "column", flexGrow: 1, padding: `22px ${PAD_X}px 18px` }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, height: 32 }}>
-          <span style={{ fontSize: 26, lineHeight: 1 }}>🌻</span>
-          <div style={{ display: "flex", flexDirection: "column", flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
-            <Ellipsis style={{ fontSize: theme.size.title, fontWeight: 700 }}>{`${model.username}'s Farm`}</Ellipsis>
+    <FarmShell>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 20 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 1, minWidth: 0 }}>
+          <span style={{ fontSize: 28, position: "relative", top: 0.5 }}>🌻</span>
+          <div style={{ display: "flex", minWidth: 0, flexShrink: 1, position: "relative", top: 1 }}>
+            {model.totalPlots > 1 ? (
+              <span style={{ ...ELLIPSIS, ...TITLE }}>{`Plot ${plot.number}`}</span>
+            ) : (
+              <OwnerTitle name={model.username} suffix="'s Farm" style={TITLE} />
+            )}
           </div>
-          {model.totalPlots > 1 && <Pill>Plot {plot.number} of {model.totalPlots}</Pill>}
-          {plot.ready > 0 && (
-            <Pill background="rgba(246, 201, 69, 0.18)" border="rgba(246, 201, 69, 0.55)" color={theme.color.gold}>
-              {plot.ready} ready
-            </Pill>
-          )}
-          <Pill>
-            {plot.planted}/{plot.totalSlots} planted
-          </Pill>
         </div>
-
-        <div style={{ display: "flex", flexGrow: 1, alignItems: "center", justifyContent: "center" }}>
-          {plot.totalSlots === 0 ? (
-            <span style={{ fontSize: theme.size.body, color: theme.color.textMuted }}>This plot has no slots yet</span>
-          ) : (
-            <PlotGrid plot={plot} grid={model.grid} ctx={ctx} />
-          )}
+        <div style={{ display: "flex", alignItems: "center", flexShrink: 0, backgroundColor: "rgba(255, 255, 255, 0.1)", borderRadius: 12, padding: "6px 12px" }}>
+          <span style={{ fontSize: 12, fontWeight: 700, color: "rgba(255, 255, 255, 0.8)" }}>{plot.totalSlots} slots</span>
         </div>
-
-        <Legend items={farmLegend(plot.sprinklers.length > 0)} />
       </div>
-    </CardShell>
+
+      <div style={{ display: "flex", flex: 1, minHeight: 0, alignItems: "center", justifyContent: "center" }}>
+        <div style={{ display: "flex", position: "relative", width: grid.width, height: grid.height }}>
+          {plot.slots.map((slot) => {
+            const { row, col } = slotPosition(slot.number)!;
+            return (
+              <div key={slot.number} style={{ display: "flex", position: "absolute", left: col * (tile + gap), top: row * (tile + gap) }}>
+                <Slot slot={slot} size={tile} src={slot.image ? (ctx.image(`crop:${slot.image}`)?.src ?? null) : null} />
+              </div>
+            );
+          })}
+          {plot.sprinklers.map((q) => {
+            // A sprinkler sits where the four tiles of its quadrant meet.
+            const [qr, qc] = QUADRANT_ORDER[q - 1]!;
+            const size = 22;
+            const x = qc * 2 * (tile + gap) + tile + gap / 2;
+            const y = qr * 2 * (tile + gap) + tile + gap / 2;
+            return (
+              <div
+                key={`sprinkler-${q}`}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  position: "absolute",
+                  left: x - size / 2,
+                  top: y - size / 2,
+                  width: size,
+                  height: size,
+                  borderRadius: size / 2,
+                  backgroundColor: SPRINKLER_BLUE,
+                  border: "1px solid rgba(255, 255, 255, 0.3)",
+                  fontSize: 12,
+                }}
+              >
+                💦
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "center", gap: 24, marginTop: 16 }}>
+        <Swatch color={SLOT_COLOR.empty} label="Empty" />
+        <Swatch color={SLOT_COLOR.growing} label="Growing" />
+        <Swatch color={SLOT_COLOR.ready} label="Ready" />
+        {plot.sprinklers.length > 0 && (
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                width: 12,
+                height: 12,
+                backgroundColor: SPRINKLER_BLUE,
+                borderRadius: 6,
+                fontSize: 8,
+              }}
+            >
+              💦
+            </div>
+            <span style={{ fontSize: 11, color: LABEL }}>Sprinkler</span>
+          </div>
+        )}
+      </div>
+    </FarmShell>
   );
 }
 
@@ -212,11 +231,12 @@ export const farmCard: CardDefinition<FarmData, FarmModel> = defineCard<FarmData
   width: FARM_WIDTH,
   height: FARM_HEIGHT,
   normalize: normalizeFarm,
+  emojiStyle: FARM_EMOJI,
   images(model) {
     const images: Record<string, { url: string; width: number; height: number; fit: "contain"; animated: boolean }> = {};
-    const size = Math.round(model.grid.tile * 0.58);
+    const size = Math.floor(model.grid.tile * 0.5);
     for (const slot of model.plot.slots) {
-      if (slot.image && slot.state !== "empty") images[`crop:${slot.image}`] = { url: slot.image, width: size, height: size, fit: "contain", animated: true };
+      if (slot.image) images[`crop:${slot.image}`] = { url: slot.image, width: size, height: size, fit: "contain", animated: true };
     }
     return images;
   },

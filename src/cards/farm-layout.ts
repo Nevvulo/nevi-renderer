@@ -45,37 +45,20 @@ export function plotShape(totalSlots: number): { quadrants: number; columns: num
   return { quadrants, columns: (maxCol + 1) * 2, rows: (maxRow + 1) * 2 };
 }
 
-export interface TileGrid {
+/** The farm card's tile grid: square tiles 8 px apart, up to 72 px, fitted to 540 x 280. */
+export interface FarmGrid {
   tile: number;
-  /** Gap between tiles inside a quadrant. */
   gap: number;
-  /** Gap between quadrants. */
-  quadrantGap: number;
-  width: number;
-  height: number;
   columns: number;
   rows: number;
+  width: number;
+  height: number;
 }
 
-/** Largest tile size that fits `columns x rows` tiles in the box, with quadrant gutters. */
-export function fitTiles(columns: number, rows: number, maxWidth: number, maxHeight: number, maxTile = 72): TileGrid {
-  const gap = 5;
-  const quadrantGap = 12;
-  const span = (n: number) => (n / 2) * gap + Math.max(0, n / 2 - 1) * quadrantGap;
-  const tile = Math.max(8, Math.floor(Math.min(maxTile, (maxWidth - span(columns)) / columns, (maxHeight - span(rows)) / rows)));
-  return {
-    tile,
-    gap,
-    quadrantGap,
-    columns,
-    rows,
-    width: columns * tile + span(columns),
-    height: rows * tile + span(rows),
-  };
-}
-
-/** Top-left pixel of a tile in a grid laid out by `fitTiles`. */
-export function tileOffset(index: number, grid: TileGrid): number {
-  const quadrant = Math.floor(index / 2);
-  return index * grid.tile + quadrant * (grid.gap + grid.quadrantGap) + (index % 2) * grid.gap;
+export function farmGrid(columns: number, rows: number): FarmGrid {
+  columns = Math.min(6, Math.max(1, Math.trunc(columns) || 1));
+  rows = Math.min(6, Math.max(1, Math.trunc(rows) || 1));
+  const gap = 8;
+  const tile = Math.min(72, Math.floor(Math.min((540 - gap * (columns - 1)) / columns, (280 - gap * (rows - 1)) / rows)));
+  return { tile, gap, columns, rows, width: columns * tile + (columns - 1) * gap, height: rows * tile + (rows - 1) * gap };
 }

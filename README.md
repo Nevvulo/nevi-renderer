@@ -182,6 +182,10 @@ Cards that draw images declare them in `images(model)` and read them back with
 - **Nothing throws on bad data.** Values are clamped and reported in `result.warnings`. Render
   errors are now limited to timeouts (`RenderTimeoutError`), a full queue (`QueueFullError`) and
   aborts.
+- **Farm cards look the same as 0.x.** Bad data is dropped with a warning instead of drawn
+  (slots outside the plot, duplicate slots, sprinklers on quadrants the plot does not have). Long
+  names end in an ellipsis instead of running under the pill, the overview shows at most ten
+  cards (the last reading "+N more"), and SVG crop images are not supported.
 - **Runtime.** Node 20.9+ or Bun 1.1+.
 
 ## Development

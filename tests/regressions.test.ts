@@ -261,3 +261,42 @@ describe("visual review fixes", () => {
     expect(on.animated).toBe(true);
   });
 });
+
+describe("farm cards as in 0.x", () => {
+  const plot = (n: number, total = 4) => ({ plotNumber: n, totalSlots: total, slots: [] });
+
+  test("plot 0 keeps its number, and a crop emoji string is cut without an ellipsis", () => {
+    const warnings: string[] = [];
+    const model = farmCard.normalize(
+      { username: "a", totalPlots: 2, plot: { plotNumber: 0, totalSlots: 4, slots: [{ slotNumber: 1, state: "ready", percentComplete: 100, cropEmoji: "\u{1F33D}\u{1F33D}\u{1F33D}" }] } },
+      (w) => warnings.push(w),
+    );
+    expect(model.plot.number).toBe(0);
+    expect(model.plot.slots[0]!.emoji).toBe("\u{1F33D}\u{1F33D}");
+    expect(warnings).toEqual([]);
+  });
+
+  test("bird's-eye counts every plot sent in \"+N more\", and skips entries that are not plots", () => {
+    const many = birdsEyeCard.normalize({ username: "a", plots: Array.from({ length: 150 }, (_, i) => plot(i + 1)) }, () => {});
+    expect(many.plots.length).toBe(9);
+    expect(many.hidden).toBe(141);
+    const warnings: string[] = [];
+    const mixed = birdsEyeCard.normalize({ username: "a", plots: [null, 7, "x", plot(2)] as never }, (w) => warnings.push(w));
+    expect(mixed.plots.map((p) => p.number)).toEqual([2]);
+    expect(mixed.hidden).toBe(0);
+    expect(warnings.filter((w) => w.includes("expected an object")).length).toBe(3);
+    const farmWarnings: string[] = [];
+    farmCard.normalize({ username: "a", totalPlots: 1, plot: "garbage" } as never, (w) => farmWarnings.push(w));
+    expect(farmWarnings).toContain("plot: expected an object, ignored");
+  });
+
+  test("an image warning names a data URI without repeating all of it", async () => {
+    const huge = `data:image/png;base64,${"A".repeat(200_000)}`;
+    const r = new NeviRenderer(hermetic().options);
+    const result = await r.render(farmCard, { username: "a", totalPlots: 1, plot: { plotNumber: 1, totalSlots: 4, slots: [{ slotNumber: 1, state: "ready", percentComplete: 100, cropImage: huge }] } });
+    const warning = result.warnings.find((w) => w.startsWith("image crop:"));
+    expect(warning).toBeDefined();
+    expect(warning!.length).toBeLessThan(200);
+  });
+});
+
