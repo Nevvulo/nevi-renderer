@@ -1,7 +1,9 @@
 // Regression tests for bugs found while writing the suite.
 import { describe, expect, test } from "bun:test";
 import sharp from "sharp";
-import { NeviRenderer, QueueFullError, RenderTimeoutError, birdsEyeCard, farmCard, formatNumber, parseColor, plotShape, profileCard, sanitize, toHex } from "../src";
+import { createElement } from "react";
+import { NeviRenderer, QueueFullError, RenderTimeoutError, birdsEyeCard, defineCard, farmCard, formatNumber, parseColor, plotShape, profileCard, sanitize, toHex } from "../src";
+import { asEmoji } from "../src/core/emoji";
 import { ImageStore } from "../src/core/images";
 import { fixture, hermetic, IMAGE_ROUTES, IMG, imageFetch, isJpeg, isWebp, stubResolve, webpChunks } from "./helpers";
 import * as sample from "./samples";
@@ -210,6 +212,30 @@ describe("visual review fixes", () => {
     expect(sanitize.textDirection("\u0645\u062D\u0645\u062F abc")).toBe("rtl");
     expect(sanitize.textDirection("(\u05E9\u05DC\u05D5\u05DD)")).toBe("rtl");
     expect(sanitize.textDirection("Nev \u0645")).toBe("ltr");
+    // Majority rule: one Arabic word in a mostly Latin name keeps it left to right.
+    expect(sanitize.textDirection("\u0645\u0631 Nevulo")).toBe("ltr");
+    expect(sanitize.textDirection("\u0645\u062D\u0645\u062F\u0645 ab")).toBe("rtl");
+  });
+
+  test("a box whose only text cannot be drawn keeps its box", async () => {
+    const box = defineCard<null, null>({
+      name: "box",
+      width: 40,
+      height: 40,
+      normalize: () => null,
+      render: () =>
+        createElement("div", { style: { display: "flex", width: 40, height: 40, backgroundColor: "#ff0000" } }, "\u{10FFFD}"),
+    });
+    const r = new NeviRenderer({ ...hermetic().options, emoji: false });
+    const result = await r.render(box, null);
+    expect(result.warnings.some((w) => w.startsWith("text: dropped"))).toBe(true);
+    const { data } = await sharp(result.buffer).raw().toBuffer({ resolveWithObject: true });
+    expect([data[0], data[1], data[2], data[3]]).toEqual([255, 0, 0, 255]);
+  });
+
+  test("emoji-presentation characters are left alone; text-default ones get FE0F", () => {
+    expect(asEmoji("\u231A")).toBe("\u231A");
+    expect(asEmoji("\u2764")).toBe("\u2764\uFE0F");
   });
 
   test("an animation over the byte budget comes back as a still PNG with a warning", async () => {
@@ -218,6 +244,9 @@ describe("visual review fixes", () => {
     expect(result.animated).toBe(false);
     expect(result.format).toBe("png");
     expect(result.warnings.some((w) => w.startsWith("animation:"))).toBe(true);
+    // The still has no matte: the rounded corner is transparent.
+    const { data } = await sharp(result.buffer).raw().toBuffer({ resolveWithObject: true });
+    expect(data[3]).toBe(0);
   });
 
   test("animated backgrounds are opt-in", async () => {

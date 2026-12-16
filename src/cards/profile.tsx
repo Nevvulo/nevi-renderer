@@ -252,13 +252,13 @@ function ProfileCardView({ model, ctx }: { model: ProfileModel; ctx: CardContext
           <Avatar model={model} ctx={ctx} />
           <div style={{ display: "flex", flexDirection: "column", flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 6 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-              <Ellipsis style={{ flexShrink: 1, fontSize: 24, fontWeight: 700, color: model.nameColor, lineHeight: 1.2, direction: textDirection(model.name) }}>{model.name}</Ellipsis>
+              <Ellipsis style={{ flexShrink: 1, fontSize: 24, fontWeight: 700, color: model.nameColor, lineHeight: 1.2, direction: textDirection(model.name), textAlign: "left" }}>{model.name}</Ellipsis>
               <Pill background={theme.color.accentSoft} border={theme.color.accentBorder} color={theme.color.accentText}>
                 LVL {formatNumber(model.level)}
               </Pill>
             </div>
             {model.role && (
-              <Ellipsis style={{ fontSize: theme.size.small, fontWeight: 600, letterSpacing: 0.6, textTransform: "uppercase", color: theme.color.textMuted, direction: textDirection(model.role) }}>
+              <Ellipsis style={{ fontSize: theme.size.small, fontWeight: 600, letterSpacing: 0.6, textTransform: "uppercase", color: theme.color.textMuted, direction: textDirection(model.role), textAlign: "left" }}>
                 {model.role}
               </Ellipsis>
             )}

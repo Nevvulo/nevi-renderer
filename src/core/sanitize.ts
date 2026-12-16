@@ -78,11 +78,18 @@ export function toNumber(value: unknown): number {
   return Number.NaN;
 }
 
-const RTL_START = /^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}]/u;
+const RTL_LETTER = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}]/gu;
+const LETTER = /\p{L}/gu;
 
-/** "rtl" when the first letter of `value` is from a right-to-left script, so an ellipsis cuts its end, not its start. */
+/**
+ * "rtl" when most letters of `value` are from right-to-left scripts, so an ellipsis cuts the end
+ * of the name rather than its start. A mostly-Latin name with one Arabic word stays "ltr".
+ */
 export function textDirection(value: string): "rtl" | "ltr" {
-  return RTL_START.test(value) ? "rtl" : "ltr";
+  const rtl = value.match(RTL_LETTER)?.length ?? 0;
+  if (rtl === 0) return "ltr";
+  const all = value.match(LETTER)?.length ?? 0;
+  return rtl > all - rtl ? "rtl" : "ltr";
 }
 
 export function finite(input: unknown, fallback: number, min = -Infinity, max = Infinity, field = "number", warn?: Warn): number {

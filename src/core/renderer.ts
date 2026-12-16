@@ -374,9 +374,18 @@ export class NeviRenderer {
       let animated = animate;
       if (animate && buffer.byteLength > this.options.animation.maxBytes) {
         warn(`animation: ${buffer.byteLength} bytes is over the ${this.options.animation.maxBytes} byte budget, rendered still`);
-        const still = await untilAborted(this.takumi.prepare(node, layout as never), signal);
+        // Rebuilt without the matte: PNG keeps the rounded corners transparent.
+        const { node: stillNode } = await fromJsx(card.render(model, { ...context, animated: false }), { defaultStyles: false });
+        dropUndrawable(stillNode, graphemeImages, this.fonts);
+        const still = await untilAborted(this.takumi.prepare(stillNode, layout as never), signal);
         const releaseStill = await this.limiter.acquire(signal);
-        const stillJob = this.takumi.render(still as never, { format: "png", signal } as never);
+        let stillJob: Promise<Buffer>;
+        try {
+          stillJob = this.takumi.render(still as never, { format: "png", signal } as never);
+        } catch (error) {
+          releaseStill();
+          throw error;
+        }
         stillJob.then(releaseStill, releaseStill);
         buffer = await untilAborted(stillJob, signal);
         signal.throwIfAborted();
@@ -476,7 +485,14 @@ function dropUndrawable(node: unknown, images: Record<string, string>, fonts: Fo
       out = out.replace(/\s{2,}/g, " ");
       if (!/^\s/.test(original)) out = out.trimStart();
       if (!/\s$/.test(original)) out = out.trimEnd();
-      n.text = out;
+      if (out) n.text = out;
+      else {
+        // fromJsx folds `<div style>{emoji}</div>` into one styled text node: keep the box
+        // (a sprinkler badge, an avatar disc) by turning it into an empty container.
+        delete n.text;
+        n.type = "container";
+        n.children = [];
+      }
     }
   }
   if (Array.isArray(n.children)) for (const child of n.children) dropped += dropUndrawable(child, images, fonts, depth + 1);

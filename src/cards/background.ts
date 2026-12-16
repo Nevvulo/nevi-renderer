@@ -97,7 +97,7 @@ function withScrim(bg: ResolvedBackground): ResolvedBackground {
   const lum = luminance(bg.approx);
   if (lum <= 0.18) return bg;
   // Enough black over the colour to bring it near the luminance of the default card.
-  const alpha = Math.min(0.8, 0.3 + lum * 0.5);
+  const alpha = Math.min(0.86, 0.3 + lum * 0.6);
   return {
     ...bg,
     scrim: `rgba(6, 6, 10, ${alpha.toFixed(2)})`,

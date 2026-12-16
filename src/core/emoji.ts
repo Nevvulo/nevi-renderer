@@ -34,7 +34,7 @@ export function isEmoji(grapheme: string): boolean {
  * rather than as a small text glyph.
  */
 export function asEmoji(value: string): string {
-  return /^\p{Extended_Pictographic}$/u.test(value) ? value + "\u{FE0F}" : value;
+  return /^(?!\p{Emoji_Presentation})\p{Extended_Pictographic}$/u.test(value) ? value + "\u{FE0F}" : value;
 }
 
 export function findEmoji(text: string, into: Set<string> = new Set()): Set<string> {
