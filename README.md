@@ -53,6 +53,11 @@ await interaction.reply({ files: [{ attachment: result.buffer, name: `profile.${
 if (result.warnings.length) log.warn({ warnings: result.warnings }, "profile card input");
 ```
 
+For animated avatars, ask the CDN for an animated format. With discord.js the default WebP URL
+works. On Fluxer, request `.webp` (or `.gif`) with `animated=true`: according to its media proxy
+docs, a PNG or JPEG request with `animated=true` returns every frame stacked into one tall image,
+which would show up as a slice of a sprite sheet.
+
 The 0.x one-call helpers still work and return a PNG `Buffer`:
 
 ```ts
