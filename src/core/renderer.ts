@@ -3,7 +3,7 @@ import { Renderer as Takumi } from "@takumi-rs/core";
 import { fromJsx } from "@takumi-rs/helpers/jsx";
 import { createElement } from "react";
 import type { CardContext, CardDefinition, CardImage } from "./card";
-import { EmojiStore, findEmoji, TWEMOJI_BASE } from "./emoji";
+import { EmojiStore, findEmoji, isEmoji, TWEMOJI_BASE } from "./emoji";
 import { FontSet, type CustomFont } from "./fonts";
 import { ImageStore, type ResolvedImage } from "./images";
 import { Limiter, QueueFullError } from "./limiter";
@@ -66,10 +66,16 @@ export interface RendererOptions {
     fps?: number;
     /** Longest animation produced; longer sources are cut. @default 4000 */
     maxDurationMs?: number;
+    /**
+     * Largest animation returned. A bigger one is replaced by a still PNG with a warning, so an
+     * upload never fails on Discord's limit (10 MiB on servers without boosts). @default 8 MiB
+     */
+    maxBytes?: number;
   };
   /**
-   * Colour behind the card's rounded corners in JPEG output, which has no transparency. Discord's
-   * dark theme by default. @default "#313338"
+   * Colour behind the card's rounded corners where transparency is lost: JPEG, and animated
+   * WebP/GIF (takumi's lossy animated WebP drops alpha; GIF has 1-bit alpha). Discord's dark
+   * theme by default. @default "#313338"
    */
   matte?: string;
   /** Memory the native renderer keeps for decoded fonts, images and glyphs. @default 128 MiB */
@@ -155,6 +161,7 @@ export class NeviRenderer {
         format: pick(options.animation?.format, ANIMATED_FORMATS, "webp"),
         fps: Math.round(num(options.animation?.fps, 15, 1, 50)),
         maxDurationMs: num(options.animation?.maxDurationMs, 4000, 100, 20_000),
+        maxBytes: Math.floor(num(options.animation?.maxBytes, 8 * 1024 * 1024, 1024, 1024 * 1024 * 1024)),
       },
     };
     this.takumi = new Takumi({ cache: { maxBytes: options.rendererCacheBytes ?? 128 * 1024 * 1024 } });
@@ -288,9 +295,10 @@ export class NeviRenderer {
         ? pick(options.animatedFormat, ANIMATED_FORMATS, this.options.animation.format)
         : pick(options.format, STATIC_FORMATS, this.options.format);
 
-      // 2. Layout tree. JPEG has no alpha, so rounded corners sit on a matte instead of black.
+      // 2. Layout tree. Where the format loses transparency, the rounded corners sit on a matte
+      // instead of turning black or jagged.
       let element = card.render(model, context);
-      if (format === "jpeg") {
+      if (format === "jpeg" || (animate && format !== "apng")) {
         element = createElement("div", { style: { display: "flex", width, height, backgroundColor: this.options.matte } }, element);
       }
       const { node } = await fromJsx(element, { defaultStyles: false });
@@ -311,6 +319,9 @@ export class NeviRenderer {
         }
       }
       signal.throwIfAborted();
+
+      const undrawable = dropUndrawable(node, graphemeImages, this.fonts);
+      if (undrawable) warn(`text: dropped ${undrawable} character${undrawable === 1 ? "" : "s"} no font or emoji image draws`);
 
       const sources = [...[...resolved.values()].map((i) => ({ src: i.src, data: i.data })), ...emojiSources];
       const outW = Math.round(width * scale);
@@ -354,17 +365,32 @@ export class NeviRenderer {
         throw error;
       }
       job.then(release, release);
-      const buffer = await untilAborted(job, signal);
+      let buffer = await untilAborted(job, signal);
       signal.throwIfAborted();
+
+      // 6. An animation over budget would fail to upload: send the still card instead.
+      let outFormat: StaticFormat | AnimatedFormat = format;
+      let animated = animate;
+      if (animate && buffer.byteLength > this.options.animation.maxBytes) {
+        warn(`animation: ${buffer.byteLength} bytes is over the ${this.options.animation.maxBytes} byte budget, rendered still`);
+        const still = await untilAborted(this.takumi.prepare(node, layout as never), signal);
+        const releaseStill = await this.limiter.acquire(signal);
+        const stillJob = this.takumi.render(still as never, { format: "png", signal } as never);
+        stillJob.then(releaseStill, releaseStill);
+        buffer = await untilAborted(stillJob, signal);
+        signal.throwIfAborted();
+        outFormat = "png";
+        animated = false;
+      }
 
       this.rendered++;
       return {
         buffer,
-        format,
-        mimeType: MIME[format],
+        format: outFormat,
+        mimeType: MIME[outFormat],
         width: outW,
         height: outH,
-        animated: animate,
+        animated,
         warnings: dropped ? [...warnings, `${dropped} more warnings not shown`] : warnings,
         elapsedMs: performance.now() - started,
       };
@@ -383,6 +409,7 @@ export class NeviRenderer {
     const width = Math.round(resolveSize(card.width, model));
     const height = Math.round(resolveSize(card.height, model));
     const { node } = await fromJsx(card.render(model, { animated: false, image: () => null }), { defaultStyles: false });
+    dropUndrawable(node, {}, this.fonts);
     return this.takumi.renderSvg(node, { width, height, fonts: this.fonts.entries as never, images: { sources: [], allowUrl: () => false, throwOnError: false } } as never);
   }
 }
@@ -398,6 +425,52 @@ export class RenderTimeoutError extends Error {
 }
 
 type TreeNode = { type?: string; text?: string; children?: unknown };
+
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+/** Joiners, variation selectors, tags and spaces: never drawn by themselves. */
+const INVISIBLE = /[\s\p{M}\p{Cf}]/u;
+
+/**
+ * Removes what nothing can draw: emoji without an image, and graphemes no listed font covers.
+ * Left in, takumi draws a NO GLYPH box and, worse, stops font fallback for the rest of that text
+ * run, so one stray character turns its covered neighbours into boxes too. Returns how many
+ * graphemes were dropped.
+ */
+function dropUndrawable(node: unknown, images: Record<string, string>, fonts: FontSet, depth = 0): number {
+  if (!node || typeof node !== "object" || depth > 256) return 0;
+  const n = node as TreeNode;
+  let dropped = 0;
+  if (typeof n.text === "string" && n.text) {
+    const original = n.text;
+    let out = "";
+    for (const { segment } of graphemes.segment(original)) {
+      if (images[segment]) {
+        out += segment;
+        continue;
+      }
+      let drawable = !isEmoji(segment);
+      if (drawable) {
+        for (const ch of segment) {
+          const cp = ch.codePointAt(0)!;
+          if (!INVISIBLE.test(ch) && !fonts.covers(cp)) {
+            drawable = false;
+            break;
+          }
+        }
+      }
+      if (drawable) out += segment;
+      else dropped++;
+    }
+    if (dropped) {
+      out = out.replace(/\s{2,}/g, " ");
+      if (!/^\s/.test(original)) out = out.trimStart();
+      if (!/\s$/.test(original)) out = out.trimEnd();
+      n.text = out;
+    }
+  }
+  if (Array.isArray(n.children)) for (const child of n.children) dropped += dropUndrawable(child, images, fonts, depth + 1);
+  return dropped;
+}
 
 function collectText(node: unknown, visit: (text: string) => void, depth = 0): void {
   if (!node || typeof node !== "object" || depth > 256) return;

@@ -1,7 +1,7 @@
 // Regression tests for bugs found while writing the suite.
 import { describe, expect, test } from "bun:test";
 import sharp from "sharp";
-import { NeviRenderer, QueueFullError, RenderTimeoutError, birdsEyeCard, farmCard, parseColor, plotShape, profileCard, sanitize, toHex } from "../src";
+import { NeviRenderer, QueueFullError, RenderTimeoutError, birdsEyeCard, farmCard, formatNumber, parseColor, plotShape, profileCard, sanitize, toHex } from "../src";
 import { fixture, hermetic, IMAGE_ROUTES, IMG, imageFetch, isJpeg, isWebp, stubResolve, webpChunks } from "./helpers";
 import * as sample from "./samples";
 
@@ -75,7 +75,7 @@ describe("review fixes", () => {
     const tall = await animatedGif(100, 160, 3);
     const routes = { ...IMAGE_ROUTES, "/wide.gif": served(wide), "/tall.gif": served(tall) };
     const r = new NeviRenderer({ ...hermetic().options, images: { fetch: imageFetch(routes).fetch, resolve: stubResolve } });
-    const data = sample.profile(IMG, { avatarUrl: `${IMG}tall.gif`, background: { type: "image", imageUrl: `${IMG}wide.gif` } });
+    const data = sample.profile(IMG, { avatarUrl: `${IMG}tall.gif`, background: { type: "image", imageUrl: `${IMG}wide.gif`, animated: true } });
     const result = await r.render(profileCard, data, { animated: true });
     expect(result.warnings).toEqual([]);
     expect(result.animated).toBe(true);
@@ -171,8 +171,48 @@ describe("security review fixes", () => {
     const routes = { ...IMAGE_ROUTES, "/tiny.gif": served(gif) };
     const r = new NeviRenderer({ ...hermetic().options, images: { fetch: imageFetch(routes).fetch, resolve: stubResolve } });
     const started = performance.now();
-    const result = await r.render(profileCard, sample.profile(IMG, { background: { type: "image", imageUrl: `${IMG}tiny.gif` } }), { animated: true });
+    const result = await r.render(profileCard, sample.profile(IMG, { background: { type: "image", imageUrl: `${IMG}tiny.gif`, animated: true } }), { animated: true });
     expect(result.animated).toBe(true);
     expect(performance.now() - started).toBeLessThan(4000);
+  });
+});
+
+describe("visual review fixes", () => {
+  test("text no font draws is dropped with a warning instead of drawn as boxes", async () => {
+    const r = new NeviRenderer({ ...hermetic().options, emoji: false });
+    const result = await r.render(profileCard, sample.profile(IMG, { displayName: "Nev \u{1F33B}" }));
+    expect(result.warnings.some((w) => w.startsWith("text: dropped"))).toBe(true);
+  });
+
+  test("a lone pictograph in an emoji field gets emoji presentation", () => {
+    const model = profileCard.normalize(sample.profile(IMG, { equippedBadges: [{ emoji: "\u2764", level: 1, color: "#e53935" }] }), () => {});
+    expect(model.badges[0]!.kind).toBe("emoji");
+  });
+
+  test("numbers never round up past what they show", () => {
+    expect(formatNumber(999_999_999)).toBe("999.9M");
+    expect(formatNumber(999_999_999_999_999)).toBe("999.9T");
+  });
+
+  test("RTL names are detected so the ellipsis keeps their start", () => {
+    expect(sanitize.textDirection("\u0645\u062D\u0645\u062F abc")).toBe("rtl");
+    expect(sanitize.textDirection("(\u05E9\u05DC\u05D5\u05DD)")).toBe("rtl");
+    expect(sanitize.textDirection("Nev \u0645")).toBe("ltr");
+  });
+
+  test("an animation over the byte budget comes back as a still PNG with a warning", async () => {
+    const r = new NeviRenderer({ ...hermetic().options, animation: { maxBytes: 2048 } });
+    const result = await r.render(profileCard, sample.profile(IMG, { avatarUrl: `${IMG}anim.gif` }), { animated: true });
+    expect(result.animated).toBe(false);
+    expect(result.format).toBe("png");
+    expect(result.warnings.some((w) => w.startsWith("animation:"))).toBe(true);
+  });
+
+  test("animated backgrounds are opt-in", async () => {
+    const r = new NeviRenderer(hermetic().options);
+    const off = await r.render(profileCard, sample.profile(IMG, { avatarUrl: null, background: { type: "image", imageUrl: `${IMG}anim.gif` } }), { animated: true });
+    expect(off.animated).toBe(false);
+    const on = await r.render(profileCard, sample.profile(IMG, { avatarUrl: null, background: { type: "image", imageUrl: `${IMG}anim.gif`, animated: true } }), { animated: true });
+    expect(on.animated).toBe(true);
   });
 });

@@ -1,3 +1,4 @@
+import { asEmoji } from "../core/emoji";
 import { describe, finite, imageUrl, integer, list, oneOf, text, toNumber, type Warn } from "../core/sanitize";
 import type { PlotData, SlotData, SlotState } from "../types";
 import { MAX_SLOTS, plotShape, slotPosition } from "./farm-layout";
@@ -61,7 +62,7 @@ export function normalizePlot(input: PlotData | undefined, warn: Warn, path = "p
     slots[number - 1] = {
       number,
       state,
-      emoji: text(raw.cropEmoji, 2, "", `${path}.slots[${i}].cropEmoji`, warn),
+      emoji: asEmoji(text(raw.cropEmoji, 2, "", `${path}.slots[${i}].cropEmoji`, warn)),
       image: imageUrl(raw.cropImage, `${path}.slots[${i}].cropImage`, warn),
       name: text(raw.cropName, 24, "", `${path}.slots[${i}].cropName`, warn),
       percent: state === "ready" ? 100 : finite(raw.percentComplete, 0, 0, 100, `${path}.slots[${i}].percentComplete`, warn),

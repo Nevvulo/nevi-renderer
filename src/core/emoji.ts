@@ -28,6 +28,15 @@ export function isEmoji(grapheme: string): boolean {
 }
 
 /** The emoji graphemes in `text`, each once. */
+/**
+ * For fields that hold an emoji by definition (badges, crops): a lone pictograph without FE0F,
+ * such as the U+2764 heart typed in source code, gets emoji presentation so it draws as Twemoji
+ * rather than as a small text glyph.
+ */
+export function asEmoji(value: string): string {
+  return /^\p{Extended_Pictographic}$/u.test(value) ? value + "\u{FE0F}" : value;
+}
+
 export function findEmoji(text: string, into: Set<string> = new Set()): Set<string> {
   // Fast path: most text has no astral or symbol characters at all.
   if (!/[\u00a9\u00ae\u2000-\u3299\ud83c-\ud83e#*0-9]/.test(text)) return into;

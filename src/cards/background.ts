@@ -16,8 +16,10 @@ export interface ResolvedBackground {
   imageUrl: string | null;
   /** A darkening layer so white text stays readable, or null if the background is dark enough. */
   scrim: string | null;
-  /** Approximate colour behind the text, for contrast decisions. */
+  /** Colour behind the text in the worst (lightest) spot, for contrast decisions. */
   approx: Rgba;
+  /** Whether an animated image background may animate (opt-in: it is costly and large). */
+  animated: boolean;
 }
 
 /** Validated gradient direction: a keyword or an angle, never free text. */
@@ -44,6 +46,7 @@ export function resolveBackground(input: BackgroundConfig | undefined, defaults:
     imageUrl: null,
     scrim: null,
     approx: mix(from, to, 0.5),
+    animated: false,
   };
   if (!input || typeof input !== "object") return fallback;
 
@@ -58,29 +61,31 @@ export function resolveBackground(input: BackgroundConfig | undefined, defaults:
     case "solid": {
       const c = color(input.color, "color");
       if (!c) return fallback;
-      return withScrim({ style: { backgroundColor: toHex(c) }, imageUrl: null, scrim: null, approx: c });
+      return withScrim({ ...fallback, style: { backgroundColor: toHex(c) }, approx: c });
     }
     case "gradient": {
       const a = color(input.gradientFrom, "gradientFrom") ?? from;
       const b = color(input.gradientTo, "gradientTo") ?? to;
       const dir = gradientDirection(input.gradientDirection, "to bottom right", warn);
+      // Text can sit over either end, so judge legibility by the lighter stop.
       return withScrim({
+        ...fallback,
         style: { backgroundImage: `linear-gradient(${dir}, ${toHex(a)}, ${toHex(b)})` },
-        imageUrl: null,
-        scrim: null,
-        approx: mix(a, b, 0.5),
+        approx: luminance(a) >= luminance(b) ? a : b,
       });
     }
     case "image": {
       const url = imageUrl(input.imageUrl, "background.imageUrl", warn);
       if (!url) return fallback;
-      // Image backgrounds always get a directional scrim: dark behind the text column, lighter
-      // to the right so the art still shows.
+      // Image backgrounds always get a scrim, a little lighter on the right so the art still
+      // shows. It is strong enough that text stays legible over a white image, and `approx` is
+      // that worst case (white under the lightest part of the scrim).
       return {
         ...fallback,
         imageUrl: url,
-        scrim: "linear-gradient(90deg, rgba(8, 8, 12, 0.82), rgba(8, 8, 12, 0.58) 60%, rgba(8, 8, 12, 0.42))",
-        approx: { r: 20, g: 20, b: 26, a: 1 },
+        scrim: "linear-gradient(90deg, rgba(8, 8, 12, 0.84), rgba(8, 8, 12, 0.74) 60%, rgba(8, 8, 12, 0.70))",
+        approx: { r: 82, g: 82, b: 86, a: 1 },
+        animated: input.animated === true,
       };
     }
     default:
@@ -92,7 +97,7 @@ function withScrim(bg: ResolvedBackground): ResolvedBackground {
   const lum = luminance(bg.approx);
   if (lum <= 0.18) return bg;
   // Enough black over the colour to bring it near the luminance of the default card.
-  const alpha = Math.min(0.72, 0.3 + lum * 0.5);
+  const alpha = Math.min(0.8, 0.3 + lum * 0.5);
   return {
     ...bg,
     scrim: `rgba(6, 6, 10, ${alpha.toFixed(2)})`,

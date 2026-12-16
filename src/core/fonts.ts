@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { FALLBACK_FACES } from "../fonts/fallback-manifest";
+import { FALLBACK_FACES, GEIST_COVERAGE } from "../fonts/fallback-manifest";
 import { GEIST_FACES } from "../fonts/geist-data";
 import { Lru, untilAborted } from "./lru";
 import { safeFetch, type FetchPolicy } from "./net";
@@ -67,6 +67,9 @@ export class FontSet {
     sizeOf: (b) => b.byteLength,
   });
 
+  /** Sorted, merged codepoint ranges some listed font draws; null when a font covers everything. */
+  private readonly coverage: [number, number][] | null;
+
   constructor(private readonly options: FontSetOptions) {
     const entries: FontEntry[] = GEIST_FACES.map((face) => ({
       name: PRIMARY_FAMILY,
@@ -101,6 +104,31 @@ export class FontSet {
       }
     }
     this.entries = entries;
+
+    const ranges: [number, number][] = [...decodeRanges(GEIST_COVERAGE)];
+    let everything = false;
+    for (const font of options.custom) {
+      if (font.unicodeRange) ranges.push(...font.unicodeRange);
+      else everything = true;
+    }
+    if (options.fallbacks) for (const face of FALLBACK_FACES) ranges.push(...decodeRanges(face.ranges));
+    this.coverage = everything ? null : mergeRanges(ranges);
+  }
+
+  /** Whether some listed font draws `codepoint` (downloaded or not yet). */
+  covers(codepoint: number): boolean {
+    const ranges = this.coverage;
+    if (!ranges) return true;
+    let lo = 0;
+    let hi = ranges.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const [a, b] = ranges[mid]!;
+      if (codepoint < a) hi = mid - 1;
+      else if (codepoint > b) lo = mid + 1;
+      else return true;
+    }
+    return false;
   }
 
   /**
@@ -156,6 +184,17 @@ export class FontSet {
     }
     return bytes;
   }
+}
+
+function mergeRanges(ranges: [number, number][]): [number, number][] {
+  const sorted = [...ranges].sort((x, y) => x[0] - y[0]);
+  const out: [number, number][] = [];
+  for (const [a, b] of sorted) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1] + 1) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
 }
 
 function isFont(bytes: Uint8Array): boolean {

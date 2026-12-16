@@ -74,6 +74,13 @@ export function toNumber(value: unknown): number {
   return Number.NaN;
 }
 
+const RTL_START = /^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}]/u;
+
+/** "rtl" when the first letter of `value` is from a right-to-left script, so an ellipsis cuts its end, not its start. */
+export function textDirection(value: string): "rtl" | "ltr" {
+  return RTL_START.test(value) ? "rtl" : "ltr";
+}
+
 export function finite(input: unknown, fallback: number, min = -Infinity, max = Infinity, field = "number", warn?: Warn): number {
   const value = typeof input === "string" && input.trim() !== "" ? Number(input) : input;
   if (typeof value !== "number" || !Number.isFinite(value)) {

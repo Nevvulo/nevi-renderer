@@ -11,6 +11,11 @@ export interface BackgroundConfig {
   gradientDirection?: string;
   /** http(s) URL or base64 `data:image/...` URI (PNG, JPEG, GIF, WebP or AVIF). */
   imageUrl?: string | null;
+  /**
+   * Let an animated `imageUrl` animate when rendering with `animated: true`. Off by default:
+   * full-card animations are large and slow to encode.
+   */
+  animated?: boolean;
 }
 
 export interface BadgeDisplay {

@@ -81,7 +81,15 @@ warnings, elapsedMs }`. Per-render options: `format` (`"png"`, `"webp"`, `"jpeg"
 `animatedFormat` (`"webp"` or `"gif"`), `scale`, `quality`, `signal` and `timeoutMs`.
 
 Animated WebP is the default animated format: Discord animates it on every client and so does
-Fluxer, and it is far smaller and cheaper than GIF. APNG is not animated by Discord.
+Fluxer, and it is far smaller and cheaper than GIF. GIF is opt-in and palette-limited (gradients
+band, colours shift). APNG is not animated by Discord.
+
+With `animated: true`, the avatar animates. A GIF background animates only when it opts in with
+`background.animated: true`, since full-card animations are big. An animation over
+`animation.maxBytes` (8 MiB by default, under Discord's 10 MiB limit for servers without boosts)
+comes back as a still PNG with a warning, so an upload never fails. Animated output and JPEG put
+the rounded corners on a `matte` colour (Discord's dark theme by default), because those formats
+lose transparency.
 
 ## Renderer options
 
@@ -100,7 +108,8 @@ createRenderer({
   },
   emoji: { baseUrl: "https://cdn.jsdelivr.net/gh/jdecked/twemoji@17.0.3/assets/svg/" }, // or false
   fonts: { cacheDir: "/var/cache/nevi-fonts", custom: [] },
-  animation: { format: "webp", fps: 15, maxDurationMs: 4_000 },
+  animation: { format: "webp", fps: 15, maxDurationMs: 4_000, maxBytes: 8 * 1024 * 1024 },
+  matte: "#313338",       // behind the rounded corners in JPEG and animated output
 });
 ```
 
@@ -121,7 +130,9 @@ memory (and in `fonts.cacheDir` across restarts, if set). For an air-gapped host
 `emoji: false`, or point `emoji.baseUrl` at your own Twemoji mirror.
 
 Decorative combining marks (Zalgo text) are dropped unless the primary font draws both the letter
-and the mark, because a mixed-font cluster breaks text fallback for the rest of the line.
+and the mark, because a mixed-font cluster breaks text fallback for the rest of the line. For the
+same reason, any character no font covers (and any emoji whose image failed to load) is left out
+with a `text: dropped ...` warning rather than drawn as a box.
 
 ## Writing a card
 

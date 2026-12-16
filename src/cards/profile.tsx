@@ -2,8 +2,8 @@
 import type { ReactElement } from "react";
 import { defineCard, type CardContext, type CardDefinition } from "../core/card";
 import { ensureContrast, parseColor, rgba, toHex, type Rgba } from "../core/color";
-import { discordEmojiUrl, finite, imageUrl, integer, list, text, type Warn } from "../core/sanitize";
-import { isEmoji } from "../core/emoji";
+import { discordEmojiUrl, finite, imageUrl, integer, list, text, textDirection, type Warn } from "../core/sanitize";
+import { asEmoji, isEmoji } from "../core/emoji";
 import type { ProfileData } from "../types";
 import { resolveBackground, type ResolvedBackground } from "./background";
 import { theme } from "./theme";
@@ -92,7 +92,8 @@ function normalizeProfile(input: ProfileData, warn: Warn): ProfileModel {
     }
     const color = parseColor(raw.color);
     const level = integer(raw.level, 0, 0, 5, `equippedBadges[${i}].level`, warn);
-    const colorHex = toHex(color ? { ...color, a: 1 } : accent);
+    // Pips, borders and text badges must stay visible on the card: lift dark colours.
+    const colorHex = toHex(ensureContrast(color ? { ...color, a: 1 } : accent, background.approx, 3));
     const explicit = imageUrl(raw.imageUrl, `equippedBadges[${i}].imageUrl`, warn);
     const emojiText = typeof raw.emoji === "string" ? raw.emoji.trim() : "";
     const custom = emojiText ? discordEmojiUrl(emojiText) : null;
@@ -100,7 +101,7 @@ function normalizeProfile(input: ProfileData, warn: Warn): ProfileModel {
       push({ kind: "image", value: "", url: explicit ?? custom, level, color: colorHex });
       continue;
     }
-    const value = text(emojiText, 3, "", `equippedBadges[${i}].emoji`, warn);
+    const value = asEmoji(text(emojiText, 3, "", `equippedBadges[${i}].emoji`, warn));
     if (!value) {
       warn(`equippedBadges[${i}]: no emoji or image`);
       continue;
@@ -109,7 +110,14 @@ function normalizeProfile(input: ProfileData, warn: Warn): ProfileModel {
     push({ kind: isEmoji(first) ? "emoji" : "text", value: isEmoji(first) ? first : value, url: null, level, color: colorHex });
   }
 
-  const firstGrapheme = segmenter.segment(name)[Symbol.iterator]().next().value?.segment ?? "?";
+  // Initials skip decoration and punctuation: "~*Nev*~" gets "N", not "~".
+  let firstGrapheme = "?";
+  for (const { segment } of segmenter.segment(name)) {
+    if (/[\p{L}\p{N}]/u.test(segment) || isEmoji(segment)) {
+      firstGrapheme = segment;
+      break;
+    }
+  }
 
   return {
     name,
@@ -209,7 +217,7 @@ function Badge({ badge, src }: { badge: BadgeModel; src: string | null }): React
       </div>
       {badge.level > 0 ? (
         <div style={{ display: "flex", gap: 2 }}>
-          {pips.slice(0, Math.max(badge.level, 3)).map((on, i) => (
+          {pips.map((on, i) => (
             <div key={i} style={{ display: "flex", width: 6, height: 3, borderRadius: 1.5, backgroundColor: on ? badge.color : "rgba(255, 255, 255, 0.14)" }} />
           ))}
         </div>
@@ -222,7 +230,8 @@ function Badge({ badge, src }: { badge: BadgeModel; src: string | null }): React
 
 function ProfileCardView({ model, ctx }: { model: ProfileModel; ctx: CardContext }): ReactElement {
   const bgImage = ctx.image("background");
-  const pct = Math.round(model.progress * 100);
+  // Never show 100% (or a full bar's worth of rounding) before the level is actually complete.
+  const pct = model.progress >= 1 ? 100 : Math.min(99, Math.floor(model.progress * 100));
   const fill = `linear-gradient(90deg, ${toHex(ensureContrast(model.accent, model.background.approx, 2))}, ${theme.color.accentText})`;
 
   return (
@@ -243,13 +252,13 @@ function ProfileCardView({ model, ctx }: { model: ProfileModel; ctx: CardContext
           <Avatar model={model} ctx={ctx} />
           <div style={{ display: "flex", flexDirection: "column", flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 6 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-              <Ellipsis style={{ flexShrink: 1, fontSize: 24, fontWeight: 700, color: model.nameColor, lineHeight: 1.2 }}>{model.name}</Ellipsis>
+              <Ellipsis style={{ flexShrink: 1, fontSize: 24, fontWeight: 700, color: model.nameColor, lineHeight: 1.2, direction: textDirection(model.name) }}>{model.name}</Ellipsis>
               <Pill background={theme.color.accentSoft} border={theme.color.accentBorder} color={theme.color.accentText}>
                 LVL {formatNumber(model.level)}
               </Pill>
             </div>
             {model.role && (
-              <Ellipsis style={{ fontSize: theme.size.small, fontWeight: 600, letterSpacing: 0.6, textTransform: "uppercase", color: theme.color.textMuted }}>
+              <Ellipsis style={{ fontSize: theme.size.small, fontWeight: 600, letterSpacing: 0.6, textTransform: "uppercase", color: theme.color.textMuted, direction: textDirection(model.role) }}>
                 {model.role}
               </Ellipsis>
             )}
@@ -323,7 +332,7 @@ export const profileCard: CardDefinition<ProfileData, ProfileModel> = defineCard
   images(model) {
     const images: Record<string, { url: string | null; width: number; height: number; fit: "cover" | "contain"; animated: boolean }> = {
       avatar: { url: model.avatarUrl, width: AVATAR - 6, height: AVATAR - 6, fit: "cover", animated: true },
-      background: { url: model.background.imageUrl, width: PROFILE_WIDTH, height: PROFILE_HEIGHT, fit: "cover", animated: true },
+      background: { url: model.background.imageUrl, width: PROFILE_WIDTH, height: PROFILE_HEIGHT, fit: "cover", animated: model.background.animated },
     };
     model.badges.forEach((badge, i) => {
       if (badge.kind === "image") images[`badge${i}`] = { url: badge.url, width: 26, height: 26, fit: "contain", animated: true };

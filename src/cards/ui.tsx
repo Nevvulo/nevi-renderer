@@ -171,7 +171,8 @@ export function Legend({ items, size = 12 }: { items: LegendItem[]; size?: numbe
   );
 }
 
-const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+// Truncate, never round up: 999,999,999 is "999.9M", not "1B".
+const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1, roundingMode: "trunc" } as Intl.NumberFormatOptions);
 const full = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 
 /** 12,345 up to a million, then 1.2M, 3.4B: never wider than the stat it sits in. */
