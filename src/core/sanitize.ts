@@ -14,6 +14,10 @@ const segmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
 // line/paragraph separators, and other invisible format characters, except ZWJ/ZWNJ (emoji, Indic).
 // eslint-disable-next-line no-control-regex
 const STRIP = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g;
+// Halfwidth (semi-)voiced sound marks attach to the character before them. After anything but a
+// halfwidth kana (kaomoji put U+FF9F after brackets as decoration) they would form a cluster no single
+// font draws, so they become their spacing forms U+309B/U+309C, which look the same.
+const STRAY_KANA_MARKS = /(^|[^\u{FF66}-\u{FF9D}])([\u{FF9E}\u{FF9F}]+)/gu;
 const COMBINING = /\p{M}/u;
 /** Most combining marks kept per grapheme: enough for any real script, not for Zalgo text. */
 const MAX_MARKS = 4;
@@ -113,7 +117,12 @@ export function text(input: unknown, maxGraphemes: number, fallback = "", field 
   let bounded = cut ? raw.slice(0, limit) : raw;
   // Never leave half a surrogate pair at the cut.
   if (cut && /[\ud800-\udbff]$/.test(bounded)) bounded = bounded.slice(0, -1);
-  const cleaned = bounded.normalize("NFC").replace(STRIP, "").replace(/\s+/g, " ").trim();
+  const cleaned = bounded
+    .normalize("NFC")
+    .replace(STRIP, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(STRAY_KANA_MARKS, (_, before: string, marks: string) => before + marks.replace(/\u{FF9E}/gu, "\u{309B}").replace(/\u{FF9F}/gu, "\u{309C}"));
   const generic = HAS_GENERIC_MARK.test(cleaned);
   const out: string[] = [];
   let truncated = cut;

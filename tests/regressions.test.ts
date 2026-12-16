@@ -201,6 +201,11 @@ describe("visual review fixes", () => {
     expect(formatNumber(999_999_999_999_999)).toBe("999.9T");
   });
 
+  test("stray halfwidth sound marks become their spacing forms; real ones stay attached", () => {
+    expect(sanitize.text("(\u{FF9F}\u{FF61}", 8)).toBe("(\u{309C}\u{FF61}");
+    expect(sanitize.text("\u{FF8A}\u{FF9F}", 8)).toBe("\u{FF8A}\u{FF9F}");
+  });
+
   test("RTL names are detected so the ellipsis keeps their start", () => {
     expect(sanitize.textDirection("\u0645\u062D\u0645\u062F abc")).toBe("rtl");
     expect(sanitize.textDirection("(\u05E9\u05DC\u05D5\u05DD)")).toBe("rtl");
