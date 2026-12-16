@@ -117,8 +117,9 @@ export class EmojiStore {
       } catch (error) {
         // A 404 is permanent for this pinned version; other failures are retried sooner.
         const permanent = error instanceof FetchError && error.status === 404;
+        const transient = error instanceof FetchError && (error.code === "timeout" || error.code === "network");
         outcome = { ok: false };
-        this.cache.set(name, outcome, permanent ? 24 * 60 * 60 * 1000 : this.options.negativeTtlMs);
+        this.cache.set(name, outcome, permanent ? 24 * 60 * 60 * 1000 : transient ? Math.min(5_000, this.options.negativeTtlMs) : this.options.negativeTtlMs);
         return outcome;
       }
       this.cache.set(name, outcome, outcome.ok ? Number.POSITIVE_INFINITY : this.options.negativeTtlMs);

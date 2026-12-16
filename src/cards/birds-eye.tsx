@@ -33,7 +33,7 @@ export interface BirdsEyeModel {
 
 function normalizeBirdsEye(input: BirdsEyeData, warn: Warn): BirdsEyeModel {
   const data = (input ?? {}) as Partial<BirdsEyeData>;
-  const all = list<PlotData>(data.plots, 500, "plots", warn).map((p, i) => normalizePlot(p, warn, `plots[${i}]`));
+  const all = list<PlotData>(data.plots, 100, "plots", warn).map((p, i) => normalizePlot(p, warn, `plots[${i}]`));
   const overflow = all.length > MAX_SHOWN;
   const plots = overflow ? all.slice(0, MAX_SHOWN - 1) : all;
   const tiles = plots.length + (overflow ? 1 : 0);

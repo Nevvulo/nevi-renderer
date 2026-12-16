@@ -1,4 +1,4 @@
-import { lookup } from "node:dns/promises";
+import { lookup, Resolver } from "node:dns/promises";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
@@ -64,6 +64,24 @@ const defaultResolve = async (hostname: string): Promise<string[]> => {
   const records = await lookup(hostname, { all: true, verbatim: true });
   return records.map((r) => r.address);
 };
+
+/**
+ * DNS for public hosts through c-ares, which runs on the event loop with its own timeout. The
+ * system resolver (getaddrinfo) runs on native worker threads and ignores aborts, so a hostile
+ * domain whose nameserver never answers would hold threads the renderer needs.
+ */
+const resolver = new Resolver({ timeout: 1500, tries: 2 });
+const publicResolve = async (hostname: string): Promise<string[]> => {
+  const [v4, v6] = await Promise.allSettled([resolver.resolve4(hostname), resolver.resolve6(hostname)]);
+  const addresses = [...(v4.status === "fulfilled" ? v4.value : []), ...(v6.status === "fulfilled" ? v6.value : [])];
+  if (addresses.length === 0) throw new FetchError(`Could not resolve ${hostname}`, "network");
+  return addresses;
+};
+
+/** The resolver a policy uses: its own, c-ares for public hosts, or the system's (with /etc/hosts) for private ones. */
+function resolverFor(policy: FetchPolicy): (hostname: string) => Promise<string[]> {
+  return policy.resolve ?? (policy.allowPrivateNetwork ? defaultResolve : publicResolve);
+}
 
 /** Fetches `url` as bytes under `policy`. Throws a `FetchError` on any failure. */
 export async function safeFetch(url: string, policy: FetchPolicy, signal?: AbortSignal): Promise<FetchedBytes> {
@@ -158,7 +176,7 @@ async function checkUrl(raw: string, policy: FetchPolicy, pinned: boolean): Prom
   // The pinned transport resolves and checks while connecting.
   if (pinned) return url;
 
-  const addresses = await (policy.resolve ?? defaultResolve)(host).catch(() => {
+  const addresses = await resolverFor(policy)(host).catch(() => {
     throw new FetchError(`Could not resolve ${host}`, "network");
   });
   if (addresses.length === 0) throw new FetchError(`Could not resolve ${host}`, "network");
@@ -177,7 +195,7 @@ const transports = new WeakMap<FetchPolicy, typeof fetch>();
 function pinnedFetch(policy: FetchPolicy): typeof fetch {
   const cached = transports.get(policy);
   if (cached) return cached;
-  const resolveHost = policy.resolve ?? defaultResolve;
+  const resolveHost = resolverFor(policy);
   // Keep-alive per policy: avatars and emoji come from a handful of CDN hosts, so reusing
   // connections saves a TLS handshake per download. Per policy, so a socket opened under a
   // looser policy is never reused by a stricter one.

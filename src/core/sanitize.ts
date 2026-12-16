@@ -58,10 +58,26 @@ function isGenericMark(cp: number): boolean {
   return cp !== KEYCAP && GENERIC_MARKS.some(([a, b]) => cp >= a && cp <= b);
 }
 
+/**
+ * A short description of an untrusted value for a warning. Never calls the value's own
+ * `toString`/`valueOf`: JSON like `{"toString": 1}` makes String() throw.
+ */
+export function describe(value: unknown): string {
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) return String(value).slice(0, 32);
+  return Array.isArray(value) ? "[array]" : "[object]";
+}
+
+/** A number from a number or a numeric string; NaN for anything else (objects are never coerced). */
+export function toNumber(value: unknown): number {
+  if (typeof value === "number") return value;
+  if (typeof value === "string" && value.trim() !== "") return Number(value);
+  return Number.NaN;
+}
+
 export function finite(input: unknown, fallback: number, min = -Infinity, max = Infinity, field = "number", warn?: Warn): number {
   const value = typeof input === "string" && input.trim() !== "" ? Number(input) : input;
   if (typeof value !== "number" || !Number.isFinite(value)) {
-    if (input !== undefined && input !== null) warn?.(`${field}: expected a finite number, got ${String(input).slice(0, 32)}`);
+    if (input !== undefined && input !== null) warn?.(`${field}: expected a finite number, got ${describe(input)}`);
     return fallback;
   }
   if (value < min || value > max) {
@@ -136,7 +152,7 @@ export function list<T>(input: unknown, max: number, field = "list", warn?: Warn
 
 export function oneOf<T extends string>(input: unknown, options: readonly T[], fallback: T, field = "value", warn?: Warn): T {
   if (typeof input === "string" && (options as readonly string[]).includes(input)) return input as T;
-  if (input !== undefined && input !== null) warn?.(`${field}: unknown value ${String(input).slice(0, 32)}`);
+  if (input !== undefined && input !== null) warn?.(`${field}: unknown value ${describe(input)}`);
   return fallback;
 }
 

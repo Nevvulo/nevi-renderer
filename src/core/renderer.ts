@@ -179,6 +179,7 @@ export class NeviRenderer {
       negativeTtlMs: ms(img.negativeTtlMs, 60 * 1000),
       maxInputPixels: Math.floor(num(img.maxInputPixels, 25_000_000, 1, 1_000_000_000)),
       maxFrames: Math.floor(num(img.maxFrames, 120, 1, 1000)),
+      maxDurationMs: this.options.animation.maxDurationMs,
     });
 
     this.emoji =
@@ -328,15 +329,16 @@ export class NeviRenderer {
 
       // 4. Prepare (font downloads and image decoding happen here), outside the concurrency
       // slot, so a slow font CDN delays only the renders that need that font.
-      const prepared = animate
-        ? await this.takumi.prepareAnimation({
+      // Bounded by the deadline too: prepare shares native threads with image decoding.
+      const prepared = await untilAborted(animate
+        ? this.takumi.prepareAnimation({
             ...layout,
             scenes: [{ node, durationMs: clamp(Math.max(...animatedImages.map((i) => i.durationMs)) || 1000, 100, this.options.animation.maxDurationMs) }],
             fps: this.options.animation.fps,
             format,
             ...(format === "webp" ? { quality } : {}),
           } as never)
-        : await this.takumi.prepare(node, layout as never);
+        : this.takumi.prepare(node, layout as never), signal);
       signal.throwIfAborted();
 
       // 5. Rasterise, bounded by the concurrency limit. The deadline rejects at once; the slot

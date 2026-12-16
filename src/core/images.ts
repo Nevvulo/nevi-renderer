@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { availableParallelism } from "node:os";
 import sharp from "sharp";
+import { Limiter } from "./limiter";
 import { InFlight, Lru, untilAborted } from "./lru";
 import { FetchError, safeFetch, type FetchPolicy } from "./net";
 
@@ -39,6 +41,8 @@ export interface ImageStoreOptions {
   maxInputPixels: number;
   /** Most animation frames kept. */
   maxFrames: number;
+  /** Longest animation the renderer plays; frames past it are not decoded. */
+  maxDurationMs: number;
 }
 
 type Outcome = { ok: true; image: ResolvedImage } | { ok: false; reason: string };
@@ -48,8 +52,18 @@ const RASTER_MAGIC: Array<[string, (b: Uint8Array) => boolean]> = [
   ["jpeg", (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff],
   ["gif", (b) => b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38],
   ["webp", (b) => ascii(b, 0, 4) === "RIFF" && ascii(b, 8, 12) === "WEBP"],
-  ["avif", (b) => ascii(b, 4, 8) === "ftyp" && /^(avif|avis|mif1|msf1|heic|heix)$/.test(ascii(b, 8, 12))],
+  // An ftyp box is 16 + 4n bytes; checking its size as libvips does keeps text like
+  // `<!--ftypavif-->` (an SVG in disguise) from passing as AVIF.
+  ["avif", (b) => ftypSize(b) && ascii(b, 4, 8) === "ftyp" && /^(avif|avis|mif1|msf1)$/.test(ascii(b, 8, 12))],
 ];
+
+function ftypSize(b: Uint8Array): boolean {
+  const size = ((b[0]! << 24) | (b[1]! << 16) | (b[2]! << 8) | b[3]!) >>> 0;
+  return size >= 16 && size <= 64 && size % 4 === 0;
+}
+
+/** The format sharp must report for each sniffed format, so the decoder is the one we vetted. */
+const DECODER: Record<string, string> = { png: "png", jpeg: "jpeg", gif: "gif", webp: "webp", avif: "heif" };
 
 function ascii(b: Uint8Array, start: number, end: number): string {
   return String.fromCharCode(...b.subarray(start, end));
@@ -71,6 +85,11 @@ const DATA_URI = /^data:image\/[a-z0-9.+-]+;base64,([a-z0-9+/=\s]+)$/i;
 export class ImageStore {
   private readonly cache: Lru<Outcome>;
   private readonly inflight = new InFlight<Outcome>();
+  /**
+   * Decodes run on libvips' threads, which Bun shares with the renderer. Leave one core free
+   * so hostile images can slow other images down but never stall rasterising.
+   */
+  private readonly decodes = new Limiter(Math.max(1, availableParallelism() - 1), 1024);
 
   constructor(private readonly options: ImageStoreOptions) {
     this.cache = new Lru<Outcome>({
@@ -105,7 +124,10 @@ export class ImageStore {
     // caller's signal (the fetch timeout still bounds it); each caller stops waiting on its own.
     const shared = this.inflight.run(key, async () => {
       const outcome = await this.fetchAndNormalise(url, key, w, h, request.fit, animated);
-      this.cache.set(key, outcome, outcome.ok ? this.options.cacheTtlMs : this.options.negativeTtlMs);
+      // A slow or unreachable host may be fine a moment later: remember that only briefly.
+      const transient = !outcome.ok && /^(timeout|network|busy)/.test(outcome.reason);
+      const ttl = outcome.ok ? this.options.cacheTtlMs : transient ? Math.min(5_000, this.options.negativeTtlMs) : this.options.negativeTtlMs;
+      this.cache.set(key, outcome, ttl);
       return outcome;
     });
     return untilAborted(shared, signal).catch((): Outcome => ({ ok: false, reason: "aborted" }));
@@ -129,17 +151,43 @@ export class ImageStore {
     const format = sniffRaster(bytes);
     if (!format) return { ok: false, reason: "unsupported_format" };
 
+    let release: () => void;
+    try {
+      release = await this.decodes.acquire();
+    } catch {
+      return { ok: false, reason: "busy: too many images decoding" };
+    }
     try {
       // Without `animated`, the probe checks the pixel limit per frame and still reports the
       // page count and delays.
       const probe = await sharp(bytes, { limitInputPixels: this.options.maxInputPixels }).metadata();
+      // libvips picks its loader by content; make sure it picked the one the sniff vetted (a
+      // polyglot could otherwise reach the SVG loader).
+      if (probe.format !== DECODER[format] || (format === "avif" && probe.compression !== "av1")) {
+        return { ok: false, reason: "unsupported_format" };
+      }
       const frameW = probe.width ?? 0;
       const frameH = probe.pageHeight ?? probe.height ?? 0;
       if (!frameW || !frameH) return { ok: false, reason: "decode_failed: no dimensions" };
       const perFrame = frameW * frameH;
       const pages = probe.pages ?? 1;
-      // Every frame is decoded at once, so bound the total pixels as well as the frame count.
-      const frames = animated && pages > 1 ? Math.min(pages, this.options.maxFrames, Math.floor(ANIMATION_PIXEL_BUDGET / perFrame)) : 1;
+      // Every frame is decoded at once and then upscaled to the box, so bound input pixels,
+      // output pixels and frame count, and skip frames past the longest animation played.
+      let playable = 0;
+      for (let t = 0; playable < pages && t < this.options.maxDurationMs; playable++) {
+        const d = probe.delay?.[playable];
+        t += d && d >= 20 ? d : 100;
+      }
+      const frames =
+        animated && pages > 1
+          ? Math.min(
+              pages,
+              playable,
+              this.options.maxFrames,
+              Math.floor(ANIMATION_PIXEL_BUDGET / perFrame),
+              Math.max(2, Math.floor(OUTPUT_PIXEL_BUDGET / (w * h))),
+            )
+          : 1;
       const isAnimated = frames > 1;
       const pipeline = sharp(bytes, {
         limitInputPixels: isAnimated ? perFrame * frames : this.options.maxInputPixels,
@@ -147,6 +195,8 @@ export class ImageStore {
         pages: frames,
         failOn: "error",
       })
+        // Bounds the raster decoders; the format check above keeps the others out.
+        .timeout({ seconds: 5 })
         .rotate()
         // sharp's attention crop does not support multi-page images.
         .resize(w, h, { fit, position: isAnimated ? "centre" : "attention", background: { r: 0, g: 0, b: 0, alpha: 0 } });
@@ -171,12 +221,16 @@ export class ImageStore {
       };
     } catch (error) {
       return { ok: false, reason: `decode_failed: ${(error as Error).message}` };
+    } finally {
+      release();
     }
   }
 }
 
 /** Decoded pixels allowed across all frames of one animated image (~128 MB of RGBA). */
 const ANIMATION_PIXEL_BUDGET = 32_000_000;
+/** Output pixels across all frames of one resampled animation (about 29 frames of a 2x background). */
+const OUTPUT_PIXEL_BUDGET = 24_000_000;
 
 function decodeDataUri(uri: string, maxBytes: number): Uint8Array {
   // Base64 is 4/3 the size of its bytes; refuse before decoding anything huge.

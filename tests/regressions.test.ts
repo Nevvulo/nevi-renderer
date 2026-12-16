@@ -1,7 +1,7 @@
 // Regression tests for bugs found while writing the suite.
 import { describe, expect, test } from "bun:test";
 import sharp from "sharp";
-import { NeviRenderer, QueueFullError, RenderTimeoutError, parseColor, plotShape, profileCard, sanitize, toHex } from "../src";
+import { NeviRenderer, QueueFullError, RenderTimeoutError, birdsEyeCard, farmCard, parseColor, plotShape, profileCard, sanitize, toHex } from "../src";
 import { fixture, hermetic, IMAGE_ROUTES, IMG, imageFetch, isJpeg, isWebp, stubResolve, webpChunks } from "./helpers";
 import * as sample from "./samples";
 
@@ -141,5 +141,38 @@ describe("review fixes", () => {
     await expect(cjk).rejects.toBeInstanceOf(RenderTimeoutError);
     expect((await latin).warnings).toEqual([]);
     expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
+
+describe("security review fixes", () => {
+  test("an SVG disguised as AVIF is rejected before decoding", async () => {
+    const polyglot = '<!--ftypavif--><svg xmlns="http://www.w3.org/2000/svg" width="4000" height="4000"><rect width="100%" height="100%" fill="red"/></svg>';
+    const routes = { ...IMAGE_ROUTES, "/poly.avif": () => new Response(polyglot, { headers: { "content-type": "image/avif" } }) };
+    const r = new NeviRenderer({ ...hermetic().options, images: { fetch: imageFetch(routes).fetch, resolve: stubResolve } });
+    const result = await r.render(profileCard, sample.profile(IMG, { background: { type: "image", imageUrl: `${IMG}poly.avif` } }));
+    expect(result.warnings.some((w) => w.includes("unsupported_format"))).toBe(true);
+    const dataUri = `data:image/avif;base64,${Buffer.from(polyglot).toString("base64")}`;
+    const viaData = await r.render(profileCard, sample.profile(IMG, { avatarUrl: dataUri }));
+    expect(viaData.warnings.some((w) => w.includes("unsupported_format"))).toBe(true);
+  });
+
+  test("JSON values with toString/valueOf keys warn instead of throwing", async () => {
+    const trap = JSON.parse('{"toString": 1, "valueOf": 2}');
+    const r = new NeviRenderer(hermetic().options);
+    const profile = await r.render(profileCard, sample.profile(IMG, { level: trap, rank: trap, balance: trap }));
+    expect(profile.warnings.length).toBeGreaterThan(0);
+    const plot = { plotNumber: trap, totalSlots: trap, slots: [{ slotNumber: trap, state: trap, percentComplete: trap }], sprinklerPositions: [trap] };
+    await r.render(farmCard, { plot, username: trap, totalPlots: trap } as never);
+    await r.render(birdsEyeCard, { plots: [plot, trap], username: trap } as never);
+  });
+
+  test("a tiny GIF with many frames as an animated background stays cheap", async () => {
+    const gif = await animatedGif(4, 2, 120);
+    const routes = { ...IMAGE_ROUTES, "/tiny.gif": served(gif) };
+    const r = new NeviRenderer({ ...hermetic().options, images: { fetch: imageFetch(routes).fetch, resolve: stubResolve } });
+    const started = performance.now();
+    const result = await r.render(profileCard, sample.profile(IMG, { background: { type: "image", imageUrl: `${IMG}tiny.gif` } }), { animated: true });
+    expect(result.animated).toBe(true);
+    expect(performance.now() - started).toBeLessThan(4000);
   });
 });

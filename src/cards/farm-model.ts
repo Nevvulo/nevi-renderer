@@ -1,4 +1,4 @@
-import { finite, imageUrl, integer, list, oneOf, text, type Warn } from "../core/sanitize";
+import { describe, finite, imageUrl, integer, list, oneOf, text, toNumber, type Warn } from "../core/sanitize";
 import type { PlotData, SlotData, SlotState } from "../types";
 import { MAX_SLOTS, plotShape, slotPosition } from "./farm-layout";
 
@@ -47,9 +47,9 @@ export function normalizePlot(input: PlotData | undefined, warn: Warn, path = "p
   const seen = new Set<number>();
   for (const [i, raw] of list<SlotData>(data.slots, MAX_SLOTS * 2, `${path}.slots`, warn).entries()) {
     if (!raw || typeof raw !== "object") continue;
-    const number = Number(raw.slotNumber);
+    const number = toNumber(raw.slotNumber);
     if (!slotPosition(number) || number > totalSlots) {
-      warn(`${path}.slots[${i}]: slot ${String(raw.slotNumber)} is outside 1..${totalSlots}, dropped`);
+      warn(`${path}.slots[${i}]: slot ${describe(raw.slotNumber)} is outside 1..${totalSlots}, dropped`);
       continue;
     }
     if (seen.has(number)) {
@@ -70,9 +70,9 @@ export function normalizePlot(input: PlotData | undefined, warn: Warn, path = "p
 
   const sprinklers: number[] = [];
   for (const raw of list<number>(data.sprinklerPositions, 9, `${path}.sprinklerPositions`, warn)) {
-    const q = Number(raw);
+    const q = toNumber(raw);
     if (!Number.isInteger(q) || q < 1 || q > shape.quadrants) {
-      warn(`${path}.sprinklerPositions: quadrant ${String(raw)} is not in this plot, dropped`);
+      warn(`${path}.sprinklerPositions: quadrant ${describe(raw)} is not in this plot, dropped`);
       continue;
     }
     if (!sprinklers.includes(q)) sprinklers.push(q);
