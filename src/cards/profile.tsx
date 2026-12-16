@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import type { ReactElement } from "react";
-import { defineCard, type CardContext } from "../core/card";
+import { defineCard, type CardContext, type CardDefinition } from "../core/card";
 import { ensureContrast, parseColor, rgba, toHex, type Rgba } from "../core/color";
 import { discordEmojiUrl, finite, imageUrl, integer, list, text, type Warn } from "../core/sanitize";
 import { isEmoji } from "../core/emoji";
@@ -15,7 +15,7 @@ const AVATAR = 76;
 const MAX_BADGES = 8;
 const BADGE = 44;
 
-interface BadgeModel {
+export interface BadgeModel {
   kind: "emoji" | "image" | "text";
   value: string;
   url: string | null;
@@ -297,7 +297,7 @@ function ProfileCardView({ model, ctx }: { model: ProfileModel; ctx: CardContext
   );
 }
 
-export const profileCard = defineCard<ProfileData, ProfileModel>({
+export const profileCard: CardDefinition<ProfileData, ProfileModel> = defineCard<ProfileData, ProfileModel>({
   name: "profile",
   width: PROFILE_WIDTH,
   height: PROFILE_HEIGHT,

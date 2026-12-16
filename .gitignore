@@ -4,4 +4,8 @@ dist/
 .DS_Store
 .env*
 *.png
+!tests/goldens/*.png
+!tests/fixtures/**
 !fonts/**
+tests/output/
+.node-smoke/

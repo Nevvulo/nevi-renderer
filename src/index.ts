@@ -28,6 +28,10 @@ export { findEmoji, isEmoji, twemojiName } from "./core/emoji";
 export { profileCard, birdsEyeCard, farmCard };
 export { slotPosition, plotShape, QUADRANT_ORDER } from "./cards/farm-layout";
 export type { BackgroundConfig, BadgeDisplay, BirdsEyeData, FarmData, PlotData, ProfileData, SlotData, SlotState } from "./types";
+export type { BadgeModel, ProfileModel } from "./cards/profile";
+export type { FarmModel } from "./cards/farm";
+export type { BirdsEyeModel } from "./cards/birds-eye";
+export type { PlotModel, SlotModel } from "./cards/farm-model";
 
 /** Creates a renderer. Make one per process and reuse it: it owns the caches. */
 export function createRenderer(options?: RendererOptions): NeviRenderer {

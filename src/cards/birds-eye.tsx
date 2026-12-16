@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import type { ReactElement } from "react";
-import { defineCard } from "../core/card";
+import { defineCard, type CardDefinition } from "../core/card";
 import { list, text, type Warn } from "../core/sanitize";
 import type { BirdsEyeData, PlotData } from "../types";
 import { farmLegend } from "./farm";
@@ -180,7 +180,7 @@ function BirdsEyeView({ model }: { model: BirdsEyeModel }): ReactElement {
   );
 }
 
-export const birdsEyeCard = defineCard<BirdsEyeData, BirdsEyeModel>({
+export const birdsEyeCard: CardDefinition<BirdsEyeData, BirdsEyeModel> = defineCard<BirdsEyeData, BirdsEyeModel>({
   name: "birds-eye",
   width: BIRDS_WIDTH,
   height: BIRDS_HEIGHT,

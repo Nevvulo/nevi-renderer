@@ -113,6 +113,9 @@ const EMOJI_HOSTS = ["cdn.jsdelivr.net"];
  * and limits how many renders run at once. Layout and rasterisation run on native threads, so
  * rendering does not block the event loop (a bot's gateway heartbeat keeps beating).
  */
+/** Most warnings kept per render; a hostile payload should not cost more to report than to draw. */
+const MAX_WARNINGS = 50;
+
 export class NeviRenderer {
   private readonly takumi: Takumi;
   private readonly fonts: FontSet;
@@ -204,13 +207,18 @@ export class NeviRenderer {
   async render<Input, Model>(card: CardDefinition<Input, Model>, input: Input, options: RenderOptions = {}): Promise<RenderResult> {
     const started = performance.now();
     const warnings: string[] = [];
+    let dropped = 0;
+    const warn = (message: string): void => {
+      if (warnings.length < MAX_WARNINGS) warnings.push(message);
+      else dropped++;
+    };
     const deadline = AbortSignal.timeout(options.timeoutMs ?? this.options.timeoutMs);
     const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
     const scale = clamp(options.scale ?? this.options.scale, 0.25, 4);
     const wantAnimated = options.animated === true;
 
     try {
-      const model = card.normalize(input, (w) => warnings.push(w));
+      const model = card.normalize(input, warn);
       const width = Math.round(resolveSize(card.width, model));
       const height = Math.round(resolveSize(card.height, model));
 
@@ -222,7 +230,7 @@ export class NeviRenderer {
           if (!request.url) return;
           const outcome = await this.images.load(request, scale, wantAnimated, signal);
           if (outcome.ok) resolved.set(key, outcome.image);
-          else warnings.push(`image ${key}: ${outcome.reason}`);
+          else warn(`image ${key}: ${outcome.reason}`);
         }),
       );
       signal.throwIfAborted();
@@ -252,7 +260,7 @@ export class NeviRenderer {
           const loaded = await this.emoji.loadAll(found, signal);
           graphemeImages = loaded.graphemeImages;
           emojiSources = loaded.sources;
-          if (loaded.missing.length) warnings.push(`emoji not found: ${loaded.missing.join(" ")}`);
+          if (loaded.missing.length) warn(`emoji not found: ${loaded.missing.join(" ")}`);
         }
       }
       signal.throwIfAborted();
@@ -305,7 +313,7 @@ export class NeviRenderer {
         width: width * scale,
         height: height * scale,
         animated: animate,
-        warnings,
+        warnings: dropped ? [...warnings, `${dropped} more warnings not shown`] : warnings,
         elapsedMs: performance.now() - started,
       };
     } catch (error) {

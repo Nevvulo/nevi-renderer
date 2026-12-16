@@ -1,0 +1,52 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - name: Versions match
+        run: |
+          pkg=$(jq -r .version package.json); jsr=$(jq -r .version jsr.json)
+          test "$pkg" = "$jsr" || { echo "package.json $pkg != jsr.json $jsr"; exit 1; }
+      - run: bun run typecheck
+      - run: bun test
+      - name: Upload golden diffs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-diffs
+          path: tests/output/
+          if-no-files-found: ignore
+      - name: JSR dry run
+        run: npx --yes jsr@0.16.1 publish --dry-run
+
+  node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - name: Renders under Node
+        run: |
+          bun build src/index.ts --target=node --packages=external --outdir=.node-smoke
+          node scripts/node-smoke.mjs .node-smoke/index.js

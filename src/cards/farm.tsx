@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import type { ReactElement } from "react";
-import { defineCard, type CardContext } from "../core/card";
+import { defineCard, type CardContext, type CardDefinition } from "../core/card";
 import { integer, text, type Warn } from "../core/sanitize";
 import type { FarmData } from "../types";
 import { fitTiles, QUADRANT_ORDER, tileOffset, type TileGrid } from "./farm-layout";
@@ -207,7 +207,7 @@ function FarmCardView({ model, ctx }: { model: FarmModel; ctx: CardContext }): R
   );
 }
 
-export const farmCard = defineCard<FarmData, FarmModel>({
+export const farmCard: CardDefinition<FarmData, FarmModel> = defineCard<FarmData, FarmModel>({
   name: "farm",
   width: FARM_WIDTH,
   height: FARM_HEIGHT,
