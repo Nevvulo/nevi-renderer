@@ -203,7 +203,11 @@ export class ImageStore {
 
       const out = isAnimated
         ? await pipeline.webp({ quality: 90, effort: 0, loop: 0 }).toBuffer({ resolveWithObject: true })
-        : await pipeline.png({ compressionLevel: 1 }).toBuffer({ resolveWithObject: true });
+        : !probe.hasAlpha && fit === "cover"
+          ? // Opaque photos cache as JPEG: ~30x smaller than a level-1 PNG, so a 64 MiB cache
+            // holds hundreds of backgrounds instead of ~30, and it encodes faster too.
+            await pipeline.jpeg({ quality: 92, chromaSubsampling: "4:4:4" }).toBuffer({ resolveWithObject: true })
+          : await pipeline.png({ compressionLevel: 1 }).toBuffer({ resolveWithObject: true });
 
       const delays = isAnimated ? (probe.delay ?? []).slice(0, frames) : [];
       // Browsers treat tiny GIF delays as 100 ms; do the same so durations are realistic.

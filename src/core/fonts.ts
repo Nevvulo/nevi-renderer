@@ -69,6 +69,14 @@ export class FontSet {
 
   /** Sorted, merged codepoint ranges some listed font draws; null when a font covers everything. */
   private readonly coverage: [number, number][] | null;
+  /** Embedded and custom fonts, listed in every render. */
+  private readonly base: readonly FontEntry[];
+  /** Lazy fallback faces, with their sorted ranges and file. */
+  private readonly lazy: ReadonlyArray<{ entry: FontEntry; ranges: [number, number][]; url: string }>;
+  /** What Geist and custom fonts with ranges draw; anything else takes a fallback face. */
+  private readonly primary: [number, number][];
+  /** Fallback faces registered on the native renderer for good, by key. */
+  private readonly pinned = new Map<string, Promise<void>>();
 
   constructor(private readonly options: FontSetOptions) {
     const entries: FontEntry[] = GEIST_FACES.map((face) => ({
@@ -90,55 +98,104 @@ export class FontSet {
       });
     });
 
+    this.base = [...entries];
+
+    const lazy: Array<{ entry: FontEntry; ranges: [number, number][]; url: string }> = [];
+    const lazyRanges: [number, number][] = [];
     if (options.fallbacks) {
       for (const face of FALLBACK_FACES) {
-        entries.push({
+        const ranges = mergeRanges(decodeRanges(face.ranges));
+        const entry: FontEntry = {
           name: face.family,
           key: face.key,
           weight: face.weight,
           style: "normal",
-          unicodeRange: decodeRanges(face.ranges),
+          unicodeRange: ranges,
           optional: true,
           data: () => this.loadFallback(face.url),
-        });
+        };
+        entries.push(entry);
+        lazy.push({ entry, ranges, url: face.url });
+        lazyRanges.push(...ranges);
       }
     }
     this.entries = entries;
+    this.lazy = lazy;
 
-    const ranges: [number, number][] = [...decodeRanges(GEIST_COVERAGE)];
+    const primary: [number, number][] = [...decodeRanges(GEIST_COVERAGE)];
     let everything = false;
     for (const font of options.custom) {
-      if (font.unicodeRange) ranges.push(...font.unicodeRange);
+      if (font.unicodeRange) primary.push(...font.unicodeRange);
       else everything = true;
     }
-    if (options.fallbacks) for (const face of FALLBACK_FACES) ranges.push(...decodeRanges(face.ranges));
-    this.coverage = everything ? null : mergeRanges(ranges);
+    this.primary = mergeRanges(primary);
+    this.coverage = everything ? null : mergeRanges([...this.primary, ...lazyRanges]);
   }
 
   /** Whether some listed font draws `codepoint` (downloaded or not yet). */
   covers(codepoint: number): boolean {
-    const ranges = this.coverage;
-    if (!ranges) return true;
-    let lo = 0;
-    let hi = ranges.length - 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      const [a, b] = ranges[mid]!;
-      if (codepoint < a) hi = mid - 1;
-      else if (codepoint > b) lo = mid + 1;
-      else return true;
-    }
-    return false;
+    return !this.coverage || inRanges(this.coverage, codepoint);
+  }
+
+  /** Whether drawing `codepoint` takes a lazy fallback face. */
+  needsFallback(codepoint: number): boolean {
+    return this.lazy.length > 0 && !inRanges(this.primary, codepoint);
   }
 
   /**
-   * The entries for one render: lazy fallbacks stop being awaited once `signal` aborts, while the
-   * shared download carries on for other renders that need the same font.
+   * Downloads the fallback faces that draw `codepoints` and registers each on `renderer` once, for
+   * good, before the render's prepare. takumi 2.23.2 races when concurrent prepares load the same
+   * face cold and now and then draws NO GLYPH boxes; a face it already holds never loads there.
+   * A face that fails to download is left to the render's own (optional) load.
+   */
+  pinFallbacks(renderer: { registerFont(font: never): Promise<unknown> }, codepoints: ReadonlySet<number>): Promise<void> {
+    if (codepoints.size === 0) return Promise.resolve();
+    const jobs: Promise<void>[] = [];
+    for (const { entry, ranges, url } of this.lazy) {
+      let hit = false;
+      for (const cp of codepoints) {
+        if (inRanges(ranges, cp)) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) continue;
+      const key = entry.key!;
+      let job = this.pinned.get(key);
+      if (!job) {
+        job = this.loadFallback(url)
+          .then((data) => renderer.registerFont({ ...entry, data } as never))
+          .then(
+            () => {},
+            () => {
+              this.pinned.delete(key);
+            },
+          );
+        this.pinned.set(key, job);
+      }
+      jobs.push(job);
+    }
+    return Promise.all(jobs).then(() => {});
+  }
+
+  /**
+   * The entries for one render: the embedded and custom fonts, then every fallback face. Lazy
+   * faces stop being awaited once `signal` aborts, while the shared download carries on for other
+   * renders.
+   *
+   * Every render lists the same faces on purpose. With takumi 2.23.2, concurrent prepares that
+   * list different fonts (or run on a second renderer instance) sometimes skip loading a face the
+   * text needs and draw NO GLYPH boxes; see the regression tests.
    */
   entriesFor(signal: AbortSignal): readonly FontEntry[] {
-    return this.entries.map((entry) =>
-      typeof entry.data === "function" ? { ...entry, data: ((load) => () => untilAborted(load(), signal))(entry.data) } : entry,
-    );
+    if (this.lazy.length === 0) return this.base;
+    return [
+      ...this.base,
+      ...this.lazy.map(({ entry }) => {
+        const load = entry.data as () => Promise<Uint8Array>;
+        return { ...entry, data: () => untilAborted(load(), signal) };
+      }),
+    ];
   }
 
   private loadFallback(url: string): Promise<Uint8Array> {
@@ -184,6 +241,19 @@ export class FontSet {
     }
     return bytes;
   }
+}
+
+function inRanges(ranges: readonly [number, number][], codepoint: number): boolean {
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const [a, b] = ranges[mid]!;
+    if (codepoint < a) hi = mid - 1;
+    else if (codepoint > b) lo = mid + 1;
+    else return true;
+  }
+  return false;
 }
 
 function mergeRanges(ranges: [number, number][]): [number, number][] {

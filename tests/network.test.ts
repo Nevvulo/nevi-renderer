@@ -52,6 +52,21 @@ describe.skipIf(!enabled)("network", () => {
     }
   }, 120_000);
 
+  test("concurrent cold renders that need the same fallback face all draw it", async () => {
+    const name = "\u{65e5}\u{672c}\u{8a9e}\u{30e6}\u{30fc}\u{30b6}\u{30fc}";
+    const reference = new NeviRenderer({ emoji: false });
+    await reference.render(profileCard, data(name, "role"), { timeoutMs: 60_000 });
+    const expected = (await reference.render(profileCard, data(name, "role"))).buffer;
+    // takumi once drew NO GLYPH boxes for about one in a hundred of these (a cold-load race).
+    for (let round = 0; round < 4; round++) {
+      const r = new NeviRenderer({ emoji: false });
+      const results = await Promise.all(
+        Array.from({ length: 16 }, (_, i) => r.render(profileCard, data(i % 2 ? `latin ${i}` : name, "role"), { timeoutMs: 60_000 })),
+      );
+      for (let i = 0; i < results.length; i += 2) expect(Buffer.compare(results[i]!.buffer, expected)).toBe(0);
+    }
+  }, 120_000);
+
   test("farm crops as real Twemoji", async () => {
     const r = new NeviRenderer({ fonts: { fallbacks: false } });
     const result = await r.render(farmCard, {

@@ -129,14 +129,14 @@ const MIME: Record<StaticFormat | AnimatedFormat, string> = {
 
 const EMOJI_HOSTS = ["cdn.jsdelivr.net"];
 
+/** Most warnings kept per render; a hostile payload should not cost more to report than to draw. */
+const MAX_WARNINGS = 50;
+
 /**
  * Renders cards. Create one per process and share it: it owns the font, image and emoji caches,
  * and limits how many renders run at once. Layout and rasterisation run on native threads, so
  * rendering does not block the event loop (a bot's gateway heartbeat keeps beating).
  */
-/** Most warnings kept per render; a hostile payload should not cost more to report than to draw. */
-const MAX_WARNINGS = 50;
-
 export class NeviRenderer {
   private readonly takumi: Takumi;
   private readonly fonts: FontSet;
@@ -321,7 +321,7 @@ export class NeviRenderer {
       }
       signal.throwIfAborted();
 
-      const undrawable = dropUndrawable(node, graphemeImages, this.fonts);
+      const { tree, dropped: undrawable, needed } = finishTree(node, graphemeImages, this.fonts);
       if (undrawable) warn(`text: dropped ${undrawable} character${undrawable === 1 ? "" : "s"} no font or emoji image draws`);
 
       const sources = [...[...resolved.values()].map((i) => ({ src: i.src, data: i.data })), ...emojiSources];
@@ -333,24 +333,26 @@ export class NeviRenderer {
         devicePixelRatio: scale,
         // Lazy fallback fonts stop being awaited when this render's signal aborts.
         fonts: this.fonts.entriesFor(signal) as never,
-        graphemeImages,
         // The renderer never downloads anything itself: every image was fetched above.
         images: { sources, allowUrl: () => false, throwOnError: false },
         signal,
       };
 
-      // 4. Prepare (font downloads and image decoding happen here), outside the concurrency
+      // 4. Fallback faces this text needs, downloaded and held by the renderer before prepare.
+      await untilAborted(this.fonts.pinFallbacks(this.takumi, needed), signal);
+
+      // Prepare (font downloads and image decoding happen here), outside the concurrency
       // slot, so a slow font CDN delays only the renders that need that font.
       // Bounded by the deadline too: prepare shares native threads with image decoding.
       const prepared = await untilAborted(animate
         ? this.takumi.prepareAnimation({
             ...layout,
-            scenes: [{ node, durationMs: clamp(Math.max(...animatedImages.map((i) => i.durationMs)) || 1000, 100, this.options.animation.maxDurationMs) }],
+            scenes: [{ node: tree, durationMs: clamp(Math.max(...animatedImages.map((i) => i.durationMs)) || 1000, 100, this.options.animation.maxDurationMs) }],
             fps: this.options.animation.fps,
             format,
             ...(format === "webp" ? { quality } : {}),
           } as never)
-        : this.takumi.prepare(node, layout as never), signal);
+        : this.takumi.prepare(tree as never, layout as never), signal);
       signal.throwIfAborted();
 
       // 5. Rasterise, bounded by the concurrency limit. The deadline rejects at once; the slot
@@ -376,8 +378,8 @@ export class NeviRenderer {
         warn(`animation: ${buffer.byteLength} bytes is over the ${this.options.animation.maxBytes} byte budget, rendered still`);
         // Rebuilt without the matte: PNG keeps the rounded corners transparent.
         const { node: stillNode } = await fromJsx(card.render(model, { ...context, animated: false }), { defaultStyles: false });
-        dropUndrawable(stillNode, graphemeImages, this.fonts);
-        const still = await untilAborted(this.takumi.prepare(stillNode, layout as never), signal);
+        const stillTree = finishTree(stillNode, graphemeImages, this.fonts);
+        const still = await untilAborted(this.takumi.prepare(stillTree.tree as never, layout as never), signal);
         const releaseStill = await this.limiter.acquire(signal);
         let stillJob: Promise<Buffer>;
         try {
@@ -419,11 +421,12 @@ export class NeviRenderer {
     const width = Math.round(resolveSize(card.width, model));
     const height = Math.round(resolveSize(card.height, model));
     const { node } = await fromJsx(card.render(model, { animated: false, image: () => null }), { defaultStyles: false });
-    dropUndrawable(node, {}, this.fonts);
+    const { tree, needed } = finishTree(node, {}, this.fonts);
     const signal = AbortSignal.timeout(this.options.timeoutMs);
     try {
+      await untilAborted(this.fonts.pinFallbacks(this.takumi, needed), signal);
       const prepared = await untilAborted(
-        this.takumi.prepare(node, { width, height, fonts: this.fonts.entriesFor(signal), images: { sources: [], allowUrl: () => false, throwOnError: false }, signal } as never),
+        this.takumi.prepare(tree as never, { width, height, fonts: this.fonts.entriesFor(signal), images: { sources: [], allowUrl: () => false, throwOnError: false }, signal } as never),
         signal,
       );
       return await untilAborted(this.takumi.renderSvg(prepared as never, { signal } as never), signal);
@@ -444,11 +447,12 @@ export class RenderTimeoutError extends Error {
   }
 }
 
-type TreeNode = { type?: string; text?: string; children?: unknown };
+type TreeNode = { type?: string; text?: string; children?: unknown; style?: unknown; tagName?: unknown };
 
 const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
 /** Joiners, variation selectors, tags and spaces: never drawn by themselves. */
 const INVISIBLE = /[\s\p{M}\p{Cf}]/u;
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
 
 /**
  * Removes what nothing can draw: emoji without an image, and graphemes no listed font covers.
@@ -456,11 +460,12 @@ const INVISIBLE = /[\s\p{M}\p{Cf}]/u;
  * run, so one stray character turns its covered neighbours into boxes too. Returns how many
  * graphemes were dropped.
  */
-function dropUndrawable(node: unknown, images: Record<string, string>, fonts: FontSet, depth = 0): number {
+function dropUndrawable(node: unknown, images: Record<string, string>, fonts: FontSet, needed: Set<number>, depth = 0): number {
   if (!node || typeof node !== "object" || depth > 256) return 0;
   const n = node as TreeNode;
   let dropped = 0;
-  if (typeof n.text === "string" && n.text) {
+  // Printable ASCII is all Geist: nothing to drop, no fallback face to list.
+  if (typeof n.text === "string" && n.text && !PRINTABLE_ASCII.test(n.text)) {
     const original = n.text;
     let out = "";
     for (const { segment } of graphemes.segment(original)) {
@@ -478,8 +483,14 @@ function dropUndrawable(node: unknown, images: Record<string, string>, fonts: Fo
           }
         }
       }
-      if (drawable) out += segment;
-      else dropped++;
+      if (drawable) {
+        out += segment;
+        // Upper case too: labels draw their text with `textTransform: uppercase`.
+        for (const ch of segment + segment.toUpperCase()) {
+          const cp = ch.codePointAt(0)!;
+          if (cp >= 0x80 && fonts.needsFallback(cp)) needed.add(cp);
+        }
+      } else dropped++;
     }
     if (dropped) {
       out = out.replace(/\s{2,}/g, " ");
@@ -495,8 +506,50 @@ function dropUndrawable(node: unknown, images: Record<string, string>, fonts: Fo
       }
     }
   }
-  if (Array.isArray(n.children)) for (const child of n.children) dropped += dropUndrawable(child, images, fonts, depth + 1);
+  if (Array.isArray(n.children)) for (const child of n.children) dropped += dropUndrawable(child, images, fonts, needed, depth + 1);
   return dropped;
+}
+
+/**
+ * The tree takumi lays out: undrawable text dropped, emoji turned into inline images, and the
+ * codepoints that take a fallback face. Emoji go in as `<img>` nodes rather than takumi's
+ * `graphemeImages`, which (as of 2.23.2) leaks native memory on every render that uses it.
+ */
+function finishTree(node: unknown, images: Record<string, string>, fonts: FontSet): { tree: unknown; dropped: number; needed: Set<number> } {
+  const needed = new Set<number>();
+  const dropped = dropUndrawable(node, images, fonts, needed);
+  const tree = Object.keys(images).length > 0 ? inlineEmoji(node, images) : node;
+  return { tree, dropped, needed };
+}
+
+const EMOJI_STYLE = { display: "inline", width: "1em", height: "1em", margin: "0 0.05em", verticalAlign: "-0.1em" };
+
+function inlineEmoji(node: unknown, images: Record<string, string>, depth = 0): unknown {
+  if (!node || typeof node !== "object" || depth > 256) return node;
+  const n = node as TreeNode;
+  if (typeof n.text === "string") {
+    if (PRINTABLE_ASCII.test(n.text)) return node;
+    const children: unknown[] = [];
+    let run = "";
+    let found = false;
+    for (const { segment } of graphemes.segment(n.text)) {
+      const src = images[segment];
+      if (!src) {
+        run += segment;
+        continue;
+      }
+      found = true;
+      if (run) children.push({ type: "text", text: run, style: { display: "inline" } });
+      run = "";
+      children.push({ type: "image", src, style: EMOJI_STYLE });
+    }
+    if (!found) return node;
+    if (run) children.push({ type: "text", text: run, style: { display: "inline" } });
+    // The text node's own box (size, padding, flex centring, ellipsis) stays on the container.
+    return { type: "container", ...(n.tagName === undefined ? {} : { tagName: n.tagName }), style: n.style, children };
+  }
+  if (Array.isArray(n.children)) return { ...n, children: n.children.map((child) => inlineEmoji(child, images, depth + 1)) };
+  return node;
 }
 
 function collectText(node: unknown, visit: (text: string) => void, depth = 0): void {

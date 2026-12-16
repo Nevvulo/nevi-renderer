@@ -137,13 +137,17 @@ describe("review fixes", () => {
   test("a hung fallback-font download times out only the renders that need it", async () => {
     const hang = (async (_input: unknown, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true }))) as typeof fetch;
-    const r = new NeviRenderer({ ...hermetic().options, concurrency: 1, fonts: { fallbacks: true, fetch: hang, resolve: stubResolve } });
-    const started = performance.now();
-    const cjk = r.render(profileCard, sample.profile(IMG, { displayName: "\u{65e5}\u{672c}\u{8a9e}" }), { timeoutMs: 400 });
-    const latin = r.render(profileCard, sample.profile(IMG, { displayName: "latin" }));
-    await expect(cjk).rejects.toBeInstanceOf(RenderTimeoutError);
-    expect((await latin).warnings).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(2000);
+    // Several rounds: a concurrent Latin render once made takumi skip the CJK face about half
+    // the time (different font lists on one native renderer), drawing NO GLYPH boxes instead.
+    for (let round = 0; round < 4; round++) {
+      const r = new NeviRenderer({ ...hermetic().options, concurrency: 1, fonts: { fallbacks: true, fetch: hang, resolve: stubResolve } });
+      const started = performance.now();
+      const cjk = r.render(profileCard, sample.profile(IMG, { displayName: "\u{65e5}\u{672c}\u{8a9e}" }), { timeoutMs: 300 });
+      const latin = r.render(profileCard, sample.profile(IMG, { displayName: "latin" }));
+      await expect(cjk).rejects.toBeInstanceOf(RenderTimeoutError);
+      expect((await latin).warnings).toEqual([]);
+      expect(performance.now() - started).toBeLessThan(2000);
+    }
   });
 });
 
