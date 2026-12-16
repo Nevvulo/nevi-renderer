@@ -1,9 +1,15 @@
 {
   "name": "@nevulo/nevi-renderer",
-  "version": "0.4.0",
+  "version": "1.0.0",
   "license": "MIT",
-  "exports": "./dist/src/index.js",
+  "exports": "./src/index.ts",
   "publish": {
-    "include": ["dist/src/**/*.js", "dist/src/**/*.d.ts", "fonts/**/*.ttf", "LICENSE", "README.md"]
+    "include": [
+      "src/**/*.ts",
+      "src/**/*.tsx",
+      "fonts/OFL.txt",
+      "LICENSE",
+      "README.md"
+    ]
   }
 }

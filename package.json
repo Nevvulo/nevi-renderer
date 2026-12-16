@@ -1,29 +1,42 @@
 {
   "name": "@nevulo/nevi-renderer",
-  "version": "0.4.0",
+  "version": "1.0.0",
+  "description": "Fast, hardened image cards for Discord and Fluxer bots: profile, farm and plot overview cards as PNG, WebP or animated WebP/GIF.",
   "license": "MIT",
   "type": "module",
-  "main": "dist/src/index.js",
-  "types": "dist/src/index.d.ts",
   "exports": {
-    ".": {
-      "types": "./dist/src/index.d.ts",
-      "default": "./dist/src/index.js"
-    }
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "fonts/OFL.txt",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.9",
+    "bun": ">=1.1"
   },
   "scripts": {
-    "build": "tsc",
+    "typecheck": "tsc -p tsconfig.json",
     "test": "bun test",
-    "test:render": "bun scripts/test-render.ts"
+    "test:update": "UPDATE_GOLDENS=1 bun test tests/golden.test.ts",
+    "samples": "bun scripts/test-render.ts",
+    "fonts": "python3 scripts/gen-fonts.py"
   },
   "dependencies": {
-    "@resvg/resvg-js": "^2.6.2",
+    "@takumi-rs/core": "2.23.2",
+    "@takumi-rs/helpers": "2.23.2",
     "@types/react": "^19.2.10",
     "react": "^19.2.4",
-    "satori": "^0.12.0"
+    "sharp": "0.35.6"
   },
   "devDependencies": {
-    "@types/bun": "latest",
+    "@types/bun": "1.3.8",
+    "@types/node": "22",
+    "@types/pngjs": "^6.0.5",
+    "pixelmatch": "7",
+    "pngjs": "7",
     "typescript": "^5.7.2"
   }
 }

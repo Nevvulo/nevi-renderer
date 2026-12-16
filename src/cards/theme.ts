@@ -1,0 +1,36 @@
+/** Design tokens shared by every card. Change the look here, not in the components. */
+export const theme = {
+  font: "Geist",
+  radius: { card: 18, panel: 12, tile: 8, pill: 999 },
+  size: { label: 11, small: 12, body: 14, title: 20, stat: 20 },
+  color: {
+    text: "#ffffff",
+    textMuted: "rgba(255, 255, 255, 0.66)",
+    textFaint: "rgba(255, 255, 255, 0.45)",
+    textGhost: "rgba(255, 255, 255, 0.28)",
+    panel: "rgba(255, 255, 255, 0.06)",
+    panelStrong: "rgba(255, 255, 255, 0.10)",
+    border: "rgba(255, 255, 255, 0.12)",
+    accent: "#9074f2",
+    accentSoft: "rgba(144, 116, 242, 0.20)",
+    accentBorder: "rgba(144, 116, 242, 0.50)",
+    accentText: "#cfc3ff",
+    profileBase: "#0d0c14",
+    profileFrom: "#1b1630",
+    profileTo: "#0b0a10",
+    farmFrom: "#33601c",
+    farmTo: "#16300a",
+    soil: "#3a2c1f",
+    soilEdge: "rgba(0, 0, 0, 0.28)",
+    growing: "#6a4c2b",
+    growFill: "#c5e34a",
+    readyFrom: "#4fae36",
+    readyTo: "#2b7f1f",
+    gold: "#f6c945",
+    water: "#3b82f6",
+    waterSoft: "rgba(59, 130, 246, 0.22)",
+    waterBorder: "rgba(147, 197, 253, 0.55)",
+  },
+} as const;
+
+export type Theme = typeof theme;
