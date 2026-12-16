@@ -1,0 +1,121 @@
+/**
+ * Coercion helpers for card data. Card data comes from a bot that may forward user-controlled
+ * strings (display names, custom backgrounds), so nothing reaches layout unchecked: numbers are
+ * finite and clamped, strings are bounded by grapheme and stripped of controls, arrays are capped.
+ * Each helper reports what it changed through `warn`, so callers can see bad upstream data.
+ */
+export type Warn = (message: string) => void;
+
+const segmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
+
+// C0/C1 controls, bidi embeddings/overrides/isolates (which can reorder a whole card's text),
+// line/paragraph separators, and other invisible format characters, except ZWJ/ZWNJ (emoji, Indic).
+// eslint-disable-next-line no-control-regex
+const STRIP = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g;
+const COMBINING = /\p{M}/u;
+/** Most combining marks kept per grapheme: enough for any real script, not for Zalgo text. */
+const MAX_MARKS = 4;
+
+export function finite(input: unknown, fallback: number, min = -Infinity, max = Infinity, field = "number", warn?: Warn): number {
+  const value = typeof input === "string" && input.trim() !== "" ? Number(input) : input;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    if (input !== undefined && input !== null) warn?.(`${field}: expected a finite number, got ${String(input).slice(0, 32)}`);
+    return fallback;
+  }
+  if (value < min || value > max) {
+    warn?.(`${field}: ${value} clamped to [${min}, ${max}]`);
+    return Math.min(max, Math.max(min, value));
+  }
+  return value;
+}
+
+export function integer(input: unknown, fallback: number, min = -Infinity, max = Infinity, field = "integer", warn?: Warn): number {
+  return Math.trunc(finite(input, fallback, min, max, field, warn));
+}
+
+/**
+ * A display string: NFC, controls and bidi overrides removed, whitespace collapsed, excess
+ * combining marks dropped, and cut to `maxGraphemes` whole grapheme clusters (an emoji or an
+ * accented letter is never split).
+ */
+export function text(input: unknown, maxGraphemes: number, fallback = "", field = "text", warn?: Warn): string {
+  if (input === undefined || input === null) return fallback;
+  const raw = typeof input === "string" ? input : typeof input === "number" ? String(input) : "";
+  if (!raw) return fallback;
+  // Bound work before segmenting: no card shows more than a few hundred characters.
+  const bounded = raw.length > maxGraphemes * 16 ? raw.slice(0, maxGraphemes * 16) : raw;
+  const cleaned = bounded.normalize("NFC").replace(STRIP, "").replace(/\s+/g, " ").trim();
+  const out: string[] = [];
+  let truncated = false;
+  for (const { segment } of segmenter.segment(cleaned)) {
+    if (out.length >= maxGraphemes) {
+      truncated = true;
+      break;
+    }
+    out.push(limitMarks(segment));
+  }
+  if (truncated) {
+    warn?.(`${field}: truncated to ${maxGraphemes} characters`);
+    return `${out.slice(0, Math.max(1, maxGraphemes - 1)).join("").trimEnd()}…`;
+  }
+  const result = out.join("");
+  return result || fallback;
+}
+
+function limitMarks(grapheme: string): string {
+  if (grapheme.length <= 3) return grapheme;
+  let marks = 0;
+  let out = "";
+  for (const ch of grapheme) {
+    if (COMBINING.test(ch)) {
+      if (++marks > MAX_MARKS) continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+export function list<T>(input: unknown, max: number, field = "list", warn?: Warn): T[] {
+  if (!Array.isArray(input)) {
+    if (input !== undefined && input !== null) warn?.(`${field}: expected an array`);
+    return [];
+  }
+  if (input.length > max) warn?.(`${field}: ${input.length} items, only the first ${max} are used`);
+  return input.slice(0, max) as T[];
+}
+
+export function oneOf<T extends string>(input: unknown, options: readonly T[], fallback: T, field = "value", warn?: Warn): T {
+  if (typeof input === "string" && (options as readonly string[]).includes(input)) return input as T;
+  if (input !== undefined && input !== null) warn?.(`${field}: unknown value ${String(input).slice(0, 32)}`);
+  return fallback;
+}
+
+/** An image reference: an http(s) URL or a base64 data:image URI, else null. */
+export function imageUrl(input: unknown, field = "image", warn?: Warn): string | null {
+  if (typeof input !== "string") {
+    if (input !== undefined && input !== null) warn?.(`${field}: expected a URL string`);
+    return null;
+  }
+  const value = input.trim();
+  if (!value) return null;
+  if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(value)) return value;
+  if (value.length > 2048) {
+    warn?.(`${field}: URL too long`);
+    return null;
+  }
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" || url.protocol === "http:") return url.href;
+  } catch {
+    // fall through
+  }
+  warn?.(`${field}: not an http(s) or data:image URL`);
+  return null;
+}
+
+/** Discord custom emoji markup (`<:name:id>` / `<a:name:id>`), as a CDN image URL. */
+export function discordEmojiUrl(input: string): string | null {
+  const match = /^<(a?):[\w~]{1,64}:(\d{15,21})>$/.exec(input.trim());
+  if (!match) return null;
+  return `https://cdn.discordapp.com/emojis/${match[2]}.${match[1] ? "gif" : "png"}?size=96`;
+}
