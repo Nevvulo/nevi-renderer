@@ -13,6 +13,8 @@ export const PROFILE_WIDTH = 600;
 export const PROFILE_HEIGHT = 340;
 const AVATAR = 76;
 const MAX_BADGES = 8;
+/** Badges read from input; more is almost certainly a bug upstream. */
+const MAX_BADGE_INPUT = 256;
 const BADGE = 44;
 
 export interface BadgeModel {
@@ -64,10 +66,20 @@ function normalizeProfile(input: ProfileData, warn: Warn): ProfileModel {
   const derived = xpForNext > 0 ? currentXp / xpForNext : 0;
   const progress = data.progress === undefined ? Math.min(1, derived) : finite(data.progress, Math.min(1, derived), 0, 1, "progress", warn);
 
-  const badgesIn = list<ProfileData["equippedBadges"][number]>(data.equippedBadges, 64, "equippedBadges");
+  const badgesIn = list<ProfileData["equippedBadges"][number]>(data.equippedBadges, MAX_BADGE_INPUT, "equippedBadges", warn);
   const badges: BadgeModel[] = [];
+  // Every badge is validated so "+N" counts only real badges that did not fit; only the first
+  // MAX_BADGES are kept.
+  let hiddenBadges = 0;
+  const push = (badge: BadgeModel): void => {
+    if (badges.length < MAX_BADGES) badges.push(badge);
+    else hiddenBadges++;
+  };
+  const report = warn;
+  const quiet: Warn = () => {};
   for (const [i, raw] of badgesIn.entries()) {
-    if (badges.length >= MAX_BADGES) break;
+    // Badges past the visible ones only feed the count; their problems are not worth reporting.
+    const warn = badges.length < MAX_BADGES ? report : quiet;
     if (!raw || typeof raw !== "object") {
       warn(`equippedBadges[${i}]: not an object`);
       continue;
@@ -79,7 +91,7 @@ function normalizeProfile(input: ProfileData, warn: Warn): ProfileModel {
     const emojiText = typeof raw.emoji === "string" ? raw.emoji.trim() : "";
     const custom = emojiText ? discordEmojiUrl(emojiText) : null;
     if (explicit || custom) {
-      badges.push({ kind: "image", value: "", url: explicit ?? custom, level, color: colorHex });
+      push({ kind: "image", value: "", url: explicit ?? custom, level, color: colorHex });
       continue;
     }
     const value = text(emojiText, 3, "", `equippedBadges[${i}].emoji`, warn);
@@ -88,9 +100,8 @@ function normalizeProfile(input: ProfileData, warn: Warn): ProfileModel {
       continue;
     }
     const first = segmenter.segment(value)[Symbol.iterator]().next().value?.segment ?? value;
-    badges.push({ kind: isEmoji(first) ? "emoji" : "text", value: isEmoji(first) ? first : value, url: null, level, color: colorHex });
+    push({ kind: isEmoji(first) ? "emoji" : "text", value: isEmoji(first) ? first : value, url: null, level, color: colorHex });
   }
-  const hiddenBadges = Math.max(0, badgesIn.length - badges.length);
 
   const firstGrapheme = segmenter.segment(name)[Symbol.iterator]().next().value?.segment ?? "?";
 

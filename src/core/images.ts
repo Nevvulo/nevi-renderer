@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import sharp from "sharp";
-import { InFlight, Lru } from "./lru";
+import { InFlight, Lru, untilAborted } from "./lru";
 import { FetchError, safeFetch, type FetchPolicy } from "./net";
 
 /** How a card wants an image delivered. */
@@ -101,13 +101,14 @@ export class ImageStore {
 
     const cached = this.cache.get(key);
     if (cached) return cached;
-    return this.inflight.run(key, async () => {
-      const outcome = await this.fetchAndNormalise(url, key, w, h, request.fit, animated, signal);
-      // A caller's abort is not the image's fault: do not remember it.
-      if (!outcome.ok && signal?.aborted) return outcome;
+    // The download is shared by every render waiting on this key, so it runs without any one
+    // caller's signal (the fetch timeout still bounds it); each caller stops waiting on its own.
+    const shared = this.inflight.run(key, async () => {
+      const outcome = await this.fetchAndNormalise(url, key, w, h, request.fit, animated);
       this.cache.set(key, outcome, outcome.ok ? this.options.cacheTtlMs : this.options.negativeTtlMs);
       return outcome;
     });
+    return untilAborted(shared, signal).catch((): Outcome => ({ ok: false, reason: "aborted" }));
   }
 
   private async fetchAndNormalise(
@@ -117,11 +118,10 @@ export class ImageStore {
     h: number,
     fit: "cover" | "contain",
     animated: boolean,
-    signal?: AbortSignal,
   ): Promise<Outcome> {
     let bytes: Uint8Array;
     try {
-      bytes = url.startsWith("data:") ? decodeDataUri(url, this.options.policy.maxBytes) : (await safeFetch(url, this.options.policy, signal)).bytes;
+      bytes = url.startsWith("data:") ? decodeDataUri(url, this.options.policy.maxBytes) : (await safeFetch(url, this.options.policy)).bytes;
     } catch (error) {
       return { ok: false, reason: error instanceof FetchError ? `${error.code}: ${error.message}` : String(error) };
     }

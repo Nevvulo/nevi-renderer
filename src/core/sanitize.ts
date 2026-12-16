@@ -85,11 +85,15 @@ export function text(input: unknown, maxGraphemes: number, fallback = "", field 
   const raw = typeof input === "string" ? input : typeof input === "number" ? String(input) : "";
   if (!raw) return fallback;
   // Bound work before segmenting: no card shows more than a few hundred characters.
-  const bounded = raw.length > maxGraphemes * 16 ? raw.slice(0, maxGraphemes * 16) : raw;
+  const limit = maxGraphemes * 16;
+  const cut = raw.length > limit;
+  let bounded = cut ? raw.slice(0, limit) : raw;
+  // Never leave half a surrogate pair at the cut.
+  if (cut && /[\ud800-\udbff]$/.test(bounded)) bounded = bounded.slice(0, -1);
   const cleaned = bounded.normalize("NFC").replace(STRIP, "").replace(/\s+/g, " ").trim();
   const generic = HAS_GENERIC_MARK.test(cleaned);
   const out: string[] = [];
-  let truncated = false;
+  let truncated = cut;
   for (const { segment } of segmenter.segment(cleaned)) {
     if (out.length >= maxGraphemes) {
       truncated = true;
@@ -98,7 +102,7 @@ export function text(input: unknown, maxGraphemes: number, fallback = "", field 
     const kept = limitMarks(segment, generic);
     if (kept) out.push(kept);
   }
-  if (truncated) {
+  if (truncated && out.length) {
     warn?.(`${field}: truncated to ${maxGraphemes} characters`);
     return `${out.slice(0, Math.max(1, maxGraphemes - 1)).join("").trimEnd()}…`;
   }

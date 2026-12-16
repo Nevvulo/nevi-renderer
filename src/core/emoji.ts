@@ -1,4 +1,4 @@
-import { InFlight, Lru } from "./lru";
+import { InFlight, Lru, untilAborted } from "./lru";
 import { FetchError, safeFetch, type FetchPolicy } from "./net";
 
 /**
@@ -97,15 +97,15 @@ export class EmojiStore {
     const name = twemojiName(grapheme);
     const cached = this.cache.get(name);
     if (cached) return Promise.resolve(cached);
-    return this.inflight.run(name, async () => {
+    // Shared by every render waiting on this emoji: no single caller's signal cancels it.
+    const shared = this.inflight.run(name, async () => {
       const url = `${this.options.baseUrl}${name}.svg`;
       let outcome: Outcome;
       try {
-        const { bytes } = await safeFetch(url, this.options.policy, signal);
+        const { bytes } = await safeFetch(url, this.options.policy);
         const head = new TextDecoder().decode(bytes.subarray(0, 256));
         outcome = /<svg[\s>]/i.test(head) ? { ok: true, src: url, data: bytes } : { ok: false };
       } catch (error) {
-        if (signal?.aborted) return { ok: false };
         // A 404 is permanent for this pinned version; other failures are retried sooner.
         const permanent = error instanceof FetchError && error.status === 404;
         outcome = { ok: false };
@@ -115,5 +115,6 @@ export class EmojiStore {
       this.cache.set(name, outcome, outcome.ok ? Number.POSITIVE_INFINITY : this.options.negativeTtlMs);
       return outcome;
     });
+    return untilAborted(shared, signal).catch((): Outcome => ({ ok: false }));
   }
 }

@@ -5,7 +5,7 @@ import type { CardContext, CardDefinition, CardImage } from "./card";
 import { EmojiStore, findEmoji, TWEMOJI_BASE } from "./emoji";
 import { FontSet, type CustomFont } from "./fonts";
 import { ImageStore, type ResolvedImage } from "./images";
-import { Limiter } from "./limiter";
+import { Limiter, QueueFullError } from "./limiter";
 import type { FetchPolicy } from "./net";
 
 export type StaticFormat = "png" | "webp" | "jpeg";
@@ -20,7 +20,7 @@ export interface RendererOptions {
   quality?: number;
   /** Renders running at once. @default the number of CPU cores */
   concurrency?: number;
-  /** Renders allowed to wait for a slot; beyond this `render` rejects with `QueueFullError`. @default 256 */
+  /** Renders allowed to wait beyond `concurrency` (counted from the moment `render` is called, downloads included); past that `render` rejects at once with `QueueFullError`. @default 256 */
   maxQueue?: number;
   /** Deadline for one render, downloads included. @default 15000 */
   timeoutMs?: number;
@@ -37,8 +37,12 @@ export interface RendererOptions {
     /** Most frames kept from an animated image. @default 120 */
     maxFrames?: number;
   };
-  /** Emoji images, or `false` to draw emoji with fonts only. */
-  emoji?: false | { baseUrl?: string; timeoutMs?: number; fetch?: typeof fetch };
+  /**
+   * Emoji images, or `false` to draw emoji with fonts only. `baseUrl` points at a Twemoji SVG mirror
+   * (file names like `1f525.svg`); it is operator-controlled, so a custom one may be on a private
+   * network.
+   */
+  emoji?: false | { baseUrl?: string; timeoutMs?: number; fetch?: typeof fetch; resolve?: FetchPolicy["resolve"] };
   fonts?: {
     /** Download Noto fonts on demand for non-Latin text. @default true */
     fallbacks?: boolean;
@@ -47,6 +51,7 @@ export interface RendererOptions {
     /** Extra fonts, e.g. self-hosted fonts for offline use. */
     custom?: CustomFont[];
     fetch?: typeof fetch;
+    resolve?: FetchPolicy["resolve"];
   };
   animation?: {
     /**
@@ -92,6 +97,8 @@ export interface RenderResult {
 export interface RendererStats {
   running: number;
   queued: number;
+  /** Renders accepted and not finished, including those still downloading images. */
+  inFlight: number;
   rendered: number;
   failed: number;
   images: { entries: number; bytes: number };
@@ -126,6 +133,8 @@ export class NeviRenderer {
     animation: Required<NonNullable<RendererOptions["animation"]>>;
   };
   private rendered = 0;
+  /** Renders accepted and not yet settled, at any stage (downloads included). */
+  private admitted = 0;
   private failed = 0;
 
   constructor(options: RendererOptions = {}) {
@@ -171,9 +180,10 @@ export class NeviRenderer {
               timeoutMs: options.emoji?.timeoutMs ?? 4000,
               maxBytes: 256 * 1024,
               maxRedirects: 2,
-              allowPrivateNetwork: false,
+              allowPrivateNetwork: options.emoji?.baseUrl !== undefined,
               allowedHosts: options.emoji?.baseUrl ? undefined : EMOJI_HOSTS,
               fetch: options.emoji?.fetch,
+              resolve: options.emoji?.resolve,
             },
           });
 
@@ -189,6 +199,7 @@ export class NeviRenderer {
         allowPrivateNetwork: false,
         allowedHosts: EMOJI_HOSTS,
         fetch: options.fonts?.fetch,
+        resolve: options.fonts?.resolve,
       },
     });
   }
@@ -197,6 +208,7 @@ export class NeviRenderer {
     return {
       running: this.limiter.running,
       queued: this.limiter.queued,
+      inFlight: this.admitted,
       rendered: this.rendered,
       failed: this.failed,
       images: this.images.stats,
@@ -205,6 +217,19 @@ export class NeviRenderer {
   }
 
   async render<Input, Model>(card: CardDefinition<Input, Model>, input: Input, options: RenderOptions = {}): Promise<RenderResult> {
+    // Shed load before doing any work: the limiter below only bounds rasterising, and a burst
+    // would otherwise download and decode every image before the first QueueFullError.
+    const capacity = this.limiter.concurrency + this.limiter.maxQueue;
+    if (this.admitted >= capacity) throw new QueueFullError(this.admitted - this.limiter.concurrency);
+    this.admitted++;
+    try {
+      return await this.renderAdmitted(card, input, options);
+    } finally {
+      this.admitted--;
+    }
+  }
+
+  private async renderAdmitted<Input, Model>(card: CardDefinition<Input, Model>, input: Input, options: RenderOptions): Promise<RenderResult> {
     const started = performance.now();
     const warnings: string[] = [];
     let dropped = 0;

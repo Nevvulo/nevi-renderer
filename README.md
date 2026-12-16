@@ -101,6 +101,13 @@ createRenderer({
 
 `renderer.stats()` reports running and queued renders, totals and cache sizes, for your metrics.
 
+### Behind an egress proxy
+
+The built-in downloader connects directly, so it can check DNS answers at connect time. If your
+host must go through an HTTP proxy, pass a `fetch` that uses it (Bun's global `fetch` honours
+`HTTPS_PROXY`) as `images.fetch`, `emoji.fetch` and `fonts.fetch`. A custom fetch still gets the
+private-network check before each request; the proxy is then responsible for rebinding.
+
 ### Fonts and offline use
 
 Fallback fonts are fetched from jsDelivr the first time a card needs that script, then kept in

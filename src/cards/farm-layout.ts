@@ -33,7 +33,7 @@ export function slotPosition(slot: number): { row: number; col: number; quadrant
 
 /** Quadrants in use and the tile grid they span for a plot with `totalSlots` slots. */
 export function plotShape(totalSlots: number): { quadrants: number; columns: number; rows: number } {
-  const slots = Math.min(MAX_SLOTS, Math.max(0, Math.floor(totalSlots)));
+  const slots = Number.isNaN(totalSlots) ? 0 : Math.min(MAX_SLOTS, Math.max(0, Math.floor(totalSlots)));
   const quadrants = Math.ceil(slots / 4);
   let maxRow = 0;
   let maxCol = 0;

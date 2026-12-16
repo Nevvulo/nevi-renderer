@@ -96,6 +96,29 @@ export class Lru<V> {
 /**
  * Runs `load` once per key at a time: concurrent callers for the same key share one promise.
  */
+/**
+ * Settles like `promise`, or rejects with the signal's reason as soon as `signal` aborts. Used for
+ * shared work: one caller giving up must not cancel the download other callers are waiting on.
+ */
+export function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export class InFlight<V> {
   private readonly pending = new Map<string, Promise<V>>();
 
